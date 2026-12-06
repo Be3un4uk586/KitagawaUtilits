@@ -2,11 +2,11 @@
 
 <img src="app.ico" width="96" alt="Иконка KitagawaUtilits">
 
-# KitagawaUtilits v7.2
+# KitagawaUtilits v7.3
 
 **Простой и безопасный помощник для Android на Windows**
 
-[![Версия](https://img.shields.io/badge/%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F-7.2-C94A4A?style=for-the-badge)](../../releases/latest)
+[![Версия](https://img.shields.io/badge/%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F-7.3-C94A4A?style=for-the-badge)](../../releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#-системные-требования)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](#-запуск-из-исходников)
 [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#-подготовка-телефона)
@@ -44,6 +44,11 @@
 ---
 
 ## ✨ Возможности
+
+### ⚡ Мгновенный запуск (v7.3)
+
+Начиная с версии **v7.3** программа компилируется нативным компилятором **Nuitka** в машинный код:
+запуск стал **в разы быстрее**, а лишняя распаковка во временную папку при старте убрана.
 
 ### 📦 Каталог прошивок на 800+ устройств
 
@@ -247,11 +252,12 @@ python main.py
 
 ```bash
 pip install -r requirements.txt
-pyinstaller --noconfirm --clean --onefile --noconsole --icon=app.ico --name KitagawaUtilits --add-data "app.ico;." --add-data "locales.json;." --add-data "tools;tools" --add-data "firmwares.json;." --collect-all customtkinter main.py
+python -m nuitka --standalone --onefile --windows-console-mode=disable --windows-icon-from-ico=app.ico --enable-plugin=tk-inter --include-package=customtkinter --include-data-files=app.ico=app.ico --include-data-files=locales.json=locales.json --include-data-files=firmwares.json=firmwares.json --include-data-dir=tools=tools --assume-yes-for-downloads --output-dir=dist_nuitka --output-filename=KitagawaUtilits.exe main.py
 ```
 
-Готовый файл появится в `dist\KitagawaUtilits.exe`. В режиме `--onefile` внутрь `.exe`
-уже упакованы `locales.json`, `firmwares.json`, `app.ico` и папка `tools` с `adb`/`fastboot`.
+Готовый файл появится в `dist_nuitka\KitagawaUtilits.exe`. Благодаря нативной компиляции **Nuitka**
+запуск происходит мгновенно, а внутрь `.exe` уже упакованы `locales.json`, `firmwares.json`,
+`app.ico` и папка `tools` с `adb`/`fastboot`.
 
 ---
 
@@ -265,7 +271,7 @@ KitagawaUtilits/
 ├─ app.ico                 # фирменная иконка приложения
 ├─ Инструкция.txt          # пошаговая инструкция для новичков
 ├─ requirements.txt        # зависимости Python
-├─ KitagawaUtilits.spec    # конфигурация PyInstaller
+├─ KitagawaUtilits.spec    # старая конфигурация PyInstaller (заменена на Nuitka)
 ├─ tools/                  # adb.exe и fastboot.exe (не хранится в Git)
 └─ README.md
 ```

@@ -1,9 +1,16 @@
 """
-KitagawaUtilits v7.2.
+KitagawaUtilits v7.3.
 
 Простой и безопасный помощник для Android на Windows.
 
-Что нового в версии 7.2:
+Что нового в версии 7.3:
+  * программа переведена на нативную компиляцию Nuitka: .exe собирается
+    в машинный код и запускается мгновенно, без распаковки во временную
+    папку при старте;
+  * запуск стал в разы быстрее, а сборка реже вызывает ложные срабатывания
+    антивирусов.
+
+Возможности версии 7.2:
   * встроенный загрузчик прошивок доведён до идеала: файл качается прямо
     в программе, без перекидывания в браузер;
   * SourceForge (crDroid, Evolution X, PixelOS, RisingOS, DerpFest,
@@ -82,9 +89,9 @@ except Exception:  # noqa: BLE001
 # Константы
 # ---------------------------------------------------------------------------
 APP_NAME = "KitagawaUtilits"
-APP_VERSION = "7.2"
+APP_VERSION = "7.3"
 APP_SUBTITLE = "Простой и безопасный помощник для Android"
-APP_TITLE = "KitagawaUtilits v7.2"
+APP_TITLE = "KitagawaUtilits v7.3"
 
 # Репозиторий проекта: автопроверка обновлений и живой каталог прошивок.
 GITHUB_REPO = "Be3un4uk586/KitagawaUtilits"
@@ -570,7 +577,7 @@ class FirmwareDownloader:
     CHUNK_SIZE = 65536
     USER_AGENT = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 KitagawaUtilits/7.2"
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 KitagawaUtilits/7.3"
     )
     FILE_EXTENSIONS = (
         ".zip", ".img", ".bin", ".tar", ".tar.md5", ".tar.gz", ".tgz",
