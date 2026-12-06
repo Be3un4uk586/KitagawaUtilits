@@ -2,11 +2,11 @@
 
 <img src="app.ico" width="96" alt="Иконка KitagawaUtilits">
 
-# KitagawaUtilits v7.3
+# KitagawaUtilits v7.4
 
 **Простой и безопасный помощник для Android на Windows**
 
-[![Версия](https://img.shields.io/badge/%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F-7.3-C94A4A?style=for-the-badge)](../../releases/latest)
+[![Версия](https://img.shields.io/badge/%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F-7.4-C94A4A?style=for-the-badge)](../../releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#-системные-требования)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](#-запуск-из-исходников)
 [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#-подготовка-телефона)
@@ -44,6 +44,14 @@
 ---
 
 ## ✨ Возможности
+
+### 🔧 Исправление подключения USB (v7.4)
+
+- Исправлено ложное отображение статуса **«Устройство подключено»**, когда `fastboot.exe`
+  отсутствовал: теперь телефон считается подключённым строго при количестве устройств `> 0`,
+  иначе в левом меню показано **«Ожидание USB»**.
+- Утилиты **ADB/Fastboot** (вместе с `.dll`) и иконка упакованы **внутрь единого `.exe`** —
+  внешняя папка `tools` для запуска больше не требуется.
 
 ### ⚡ Мгновенный запуск (v7.3)
 

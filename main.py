@@ -1,9 +1,17 @@
 """
-KitagawaUtilits v7.3.
+KitagawaUtilits v7.4.
 
 Простой и безопасный помощник для Android на Windows.
 
-Что нового в версии 7.3:
+Что нового в версии 7.4:
+  * исправлен баг с ложным статусом «Устройство подключено»: раньше при
+    отсутствии fastboot.exe код возврата -1 трактовался как «есть устройство»;
+    теперь телефон считается подключённым строго при count > 0, иначе
+    показывается «Ожидание USB»;
+  * папка tools (adb, fastboot и их .dll) и иконка упакованы внутрь единого .exe;
+  * пользовательский архив очищен: только KitagawaUtilits.exe и Инструкция.txt.
+
+Возможности версии 7.3:
   * программа переведена на нативную компиляцию Nuitka: .exe собирается
     в машинный код и запускается мгновенно, без распаковки во временную
     папку при старте;
@@ -89,9 +97,9 @@ except Exception:  # noqa: BLE001
 # Константы
 # ---------------------------------------------------------------------------
 APP_NAME = "KitagawaUtilits"
-APP_VERSION = "7.3"
+APP_VERSION = "7.4"
 APP_SUBTITLE = "Простой и безопасный помощник для Android"
-APP_TITLE = "KitagawaUtilits v7.3"
+APP_TITLE = "KitagawaUtilits v7.4"
 
 # Репозиторий проекта: автопроверка обновлений и живой каталог прошивок.
 GITHUB_REPO = "Be3un4uk586/KitagawaUtilits"
@@ -577,7 +585,7 @@ class FirmwareDownloader:
     CHUNK_SIZE = 65536
     USER_AGENT = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 KitagawaUtilits/7.3"
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 KitagawaUtilits/7.4"
     )
     FILE_EXTENSIONS = (
         ".zip", ".img", ".bin", ".tar", ".tar.md5", ".tar.gz", ".tgz",
@@ -5598,11 +5606,17 @@ class KitagawaUtilitsApp(ctk.CTk):
             time.sleep(5)
 
     def _detect_connection(self) -> bool:
-        _, adb_out = self._capture([ADB, "devices"], timeout=6.0)
-        if self._parse_adb_devices(adb_out):
+        # Считаем телефон подключённым СТРОГО при count > 0. Код возврата -1
+        # (нет adb.exe/fastboot.exe или таймаут) — это ошибка, а не устройство.
+        adb_code, adb_out = self._capture([ADB, "devices"], timeout=6.0)
+        adb_count = len(self._parse_adb_devices(adb_out)) if adb_code >= 0 else 0
+        if adb_count > 0:
             return True
-        _, fastboot_out = self._capture([FASTBOOT, "devices"], timeout=6.0)
-        return any(line.strip() for line in fastboot_out.splitlines())
+        fb_code, fastboot_out = self._capture([FASTBOOT, "devices"], timeout=6.0)
+        fastboot_count = (
+            len(self._parse_fastboot_devices(fastboot_out)) if fb_code >= 0 else 0
+        )
+        return adb_count > 0 or fastboot_count > 0
 
     def _update_connection_badge(self, connected: bool) -> None:
         if connected == self._last_connection_state:
@@ -5651,16 +5665,20 @@ class KitagawaUtilitsApp(ctk.CTk):
         adb_code, adb_out = self._capture([ADB, "devices", "-l"])
         self.log("$ adb devices -l", "cmd")
         self.log(adb_out or "(пусто)", "info")
-        adb_devices = self._parse_adb_devices(adb_out)
+        # Код возврата -1 означает ошибку запуска (нет adb.exe, таймаут) —
+        # это НЕ устройство, поэтому количество строго равно 0.
+        adb_devices = self._parse_adb_devices(adb_out) if adb_code >= 0 else []
+        adb_count = len(adb_devices)
 
         fb_code, fb_out = self._capture([FASTBOOT, "devices"], timeout=15.0)
         self.log("$ fastboot devices", "cmd")
         self.log(fb_out or "(пусто)", "info")
-        fastboot_devices = [line for line in fb_out.splitlines() if line.strip()]
+        fastboot_devices = self._parse_fastboot_devices(fb_out) if fb_code >= 0 else []
+        fastboot_count = len(fastboot_devices)
 
-        if adb_devices:
-            self._set_status(t("status_phone_found", count=len(adb_devices)), COLOR_OK)
-            self.log(f"Телефонов в обычном режиме: {len(adb_devices)}", "ok")
+        if adb_count > 0:
+            self._set_status(t("status_phone_found", count=adb_count), COLOR_OK)
+            self.log(f"Телефонов в обычном режиме: {adb_count}", "ok")
             for device in adb_devices:
                 self.log(f"  • {device}", "ok")
 
@@ -5671,11 +5689,11 @@ class KitagawaUtilitsApp(ctk.CTk):
                 self._set_battery(t("battery_level", level=level), color)
             else:
                 self._set_battery(t("battery_unknown"), COLOR_MUTED)
-        elif fastboot_devices:
+        elif fastboot_count > 0:
             self._set_status(
-                t("status_bootloader_mode", count=len(fastboot_devices)), COLOR_OK
+                t("status_bootloader_mode", count=fastboot_count), COLOR_OK
             )
-            self.log(f"Телефонов в режиме загрузчика: {len(fastboot_devices)}", "ok")
+            self.log(f"Телефонов в режиме загрузчика: {fastboot_count}", "ok")
             for device in fastboot_devices:
                 self.log(f"  • {device}", "ok")
             self._set_battery(t("battery_bootloader"), COLOR_MUTED)
@@ -5701,7 +5719,7 @@ class KitagawaUtilitsApp(ctk.CTk):
                 self.log("Загрузчик заблокирован — прошивка через режим загрузчика недоступна.",
                          "warn")
 
-        self.log(f"Проверка завершена (обычный режим: {adb_code}, загрузчик: {fb_code}).",
+        self.log(f"Проверка завершена (обычный режим: {adb_count}, загрузчик: {fastboot_count}).",
                  "muted")
 
     @staticmethod
@@ -5713,6 +5731,21 @@ class KitagawaUtilitsApp(ctk.CTk):
                 continue
             if "\tdevice" in line or " device " in line:
                 devices.append(line.replace("\t", " "))
+        return devices
+
+    @staticmethod
+    def _parse_fastboot_devices(output: str) -> list[str]:
+        devices: list[str] = []
+        for line in output.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            lowered = line.lower()
+            # Служебные строки об ошибках запуска — это НЕ подключённые устройства.
+            if ("не найден файл" in lowered or "таймаут" in lowered
+                    or "ошибка запуска" in lowered):
+                continue
+            devices.append(line)
         return devices
 
     @staticmethod
