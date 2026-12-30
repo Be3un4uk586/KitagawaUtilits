@@ -84,7 +84,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 import zipfile
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
 
@@ -1990,6 +1990,9 @@ class KitagawaUtilitsApp(ctk.CTk):
         self._boot_path: str | None = None
         self._last_firmware: dict | None = None
         self._resume_downloader = None
+        self._pc_dir = os.path.expanduser("~")
+        self._phone_dir = "/sdcard"
+        self._dnd_source: str | None = None
         self._log_collapsed = False
 
         # Данные для вкладки очистки.
@@ -2201,6 +2204,7 @@ class KitagawaUtilitsApp(ctk.CTk):
         self.pages["support"] = self._build_support_page()
         self.pages["revive"] = self._build_revive_page()
         self.pages["root"] = self._build_root_page()
+        self.pages["files"] = self._build_files_page()
 
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")
@@ -2282,6 +2286,7 @@ class KitagawaUtilitsApp(ctk.CTk):
             ("manage", t("nav_manage")),
             ("revive", t("nav_revive")),
             ("root", t("nav_root")),
+            ("files", t("nav_files")),
             ("hardware", t("nav_hardware")),
             ("guide", t("nav_guide")),
             ("support", t("nav_support")),
@@ -4846,6 +4851,443 @@ class KitagawaUtilitsApp(ctk.CTk):
                 self.log("Не удалось перезагрузиться в рекавери. Загрузитесь вручную.", "error")
 
         self._run_task(worker)
+
+    # ------------------------------ Файлы (ADB) ------------------------------
+    def _build_files_page(self) -> ctk.CTkScrollableFrame:
+        page = self._make_scroll_page()
+
+        header = ctk.CTkFrame(page, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(
+            header, text=t("files_heading"),
+            font=ui_font(size=22, weight="bold"), text_color=COLOR_TEXT,
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            header, text=t("files_subtitle"),
+            font=ui_font(size=12), text_color=COLOR_MUTED,
+            wraplength=860, justify="left",
+        ).pack(anchor="w", pady=(2, 0))
+
+        self._build_hint(page, 1, t("files_hint"))
+
+        panes = ctk.CTkFrame(page, fg_color="transparent")
+        panes.grid(row=2, column=0, sticky="ew")
+        panes.grid_columnconfigure(0, weight=1)
+        panes.grid_columnconfigure(1, weight=1)
+
+        style = ttk.Style()
+        try:
+            style.theme_use("default")
+        except Exception:  # noqa: BLE001
+            pass
+        style.configure("Files.Treeview", background="#15161A",
+                        fieldbackground="#15161A", foreground=COLOR_TEXT,
+                        rowheight=22, borderwidth=0)
+        style.configure("Files.Treeview.Heading", background=COLOR_CARD_HOVER,
+                        foreground=COLOR_TEXT, borderwidth=0)
+
+        # Левая панель — компьютер.
+        left = ctk.CTkFrame(panes, fg_color=COLOR_CARD, corner_radius=12,
+                            border_width=1, border_color=COLOR_BORDER)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        left.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(left, text=t("files_pc"), font=ui_font(size=13, weight="bold"),
+                     text_color=COLOR_TEXT).grid(row=0, column=0, sticky="w",
+                                                 padx=12, pady=(10, 4))
+        self.pc_path_entry = ctk.CTkEntry(
+            left, height=30, corner_radius=8, fg_color=COLOR_BG,
+            border_color=COLOR_BORDER, text_color=COLOR_TEXT, font=ui_font(size=11))
+        self.pc_path_entry.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+        self.pc_path_entry.bind("<Return>", lambda _e: self.pc_goto_entry())
+        self.pc_tree = ttk.Treeview(left, columns=("name", "size"), show="headings",
+                                    height=16, style="Files.Treeview")
+        self.pc_tree.heading("name", text=t("files_col_name"))
+        self.pc_tree.heading("size", text=t("files_col_size"))
+        self.pc_tree.column("name", width=240, anchor="w")
+        self.pc_tree.column("size", width=90, anchor="e")
+        self.pc_tree.grid(row=2, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        pc_scroll = ctk.CTkScrollbar(left, command=self.pc_tree.yview)
+        pc_scroll.grid(row=2, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+        self.pc_tree.configure(yscrollcommand=pc_scroll.set)
+        self.pc_tree.bind("<Double-1>", self._pc_activate)
+        self.pc_tree.bind("<ButtonPress-1>", lambda e: self._dnd_press("pc", e))
+        self.pc_tree.bind("<ButtonRelease-1>", lambda e: self._dnd_release("pc", e))
+
+        # Правая панель — телефон.
+        right = ctk.CTkFrame(panes, fg_color=COLOR_CARD, corner_radius=12,
+                             border_width=1, border_color=COLOR_BORDER)
+        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        right.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(right, text=t("files_phone"), font=ui_font(size=13, weight="bold"),
+                     text_color=COLOR_TEXT).grid(row=0, column=0, sticky="w",
+                                                 padx=12, pady=(10, 4))
+        self.phone_path_entry = ctk.CTkEntry(
+            right, height=30, corner_radius=8, fg_color=COLOR_BG,
+            border_color=COLOR_BORDER, text_color=COLOR_TEXT, font=ui_font(size=11))
+        self.phone_path_entry.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+        self.phone_path_entry.bind("<Return>", lambda _e: self.phone_goto_entry())
+        self.phone_tree = ttk.Treeview(right, columns=("name", "size"), show="headings",
+                                       height=16, style="Files.Treeview")
+        self.phone_tree.heading("name", text=t("files_col_name"))
+        self.phone_tree.heading("size", text=t("files_col_size"))
+        self.phone_tree.column("name", width=240, anchor="w")
+        self.phone_tree.column("size", width=90, anchor="e")
+        self.phone_tree.grid(row=2, column=0, sticky="nsew", padx=(12, 0), pady=(0, 12))
+        phone_scroll = ctk.CTkScrollbar(right, command=self.phone_tree.yview)
+        phone_scroll.grid(row=2, column=1, sticky="ns", padx=(0, 12), pady=(0, 12))
+        self.phone_tree.configure(yscrollcommand=phone_scroll.set)
+        self.phone_tree.bind("<Double-1>", self._phone_activate)
+        self.phone_tree.bind("<ButtonPress-1>", lambda e: self._dnd_press("phone", e))
+        self.phone_tree.bind("<ButtonRelease-1>", lambda e: self._dnd_release("phone", e))
+
+        toolbar = ctk.CTkFrame(page, fg_color="transparent")
+        toolbar.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+
+        def add_button(text: str, command, accent: bool = False) -> None:
+            button = ctk.CTkButton(
+                toolbar, text=text, height=38, corner_radius=10,
+                fg_color=COLOR_ACCENT if accent else COLOR_CARD_HOVER,
+                hover_color=COLOR_ACCENT_HOVER if accent else "#2A2D35",
+                font=ui_font(size=12, weight="bold"), command=command,
+            )
+            button.pack(side="left", padx=(0, 8))
+            self._action_widgets.append(button)
+
+        add_button(f"→ {t('files_push')}", self.transfer_pc_to_phone, accent=True)
+        add_button(f"← {t('files_pull')}", self.transfer_phone_to_pc)
+        add_button(t("files_new_folder"), self.phone_new_folder)
+        add_button(t("files_rename"), self.phone_rename)
+        add_button(t("files_delete"), self.phone_delete)
+        add_button(t("files_refresh"), self.refresh_files_panes)
+
+        self.files_progress = ctk.CTkProgressBar(
+            page, height=8, corner_radius=4,
+            progress_color=COLOR_ACCENT, fg_color="#2A2D35")
+        self.files_progress.grid(row=4, column=0, sticky="ew", pady=(10, 4))
+        self.files_progress.set(0)
+
+        self.files_status = ctk.CTkLabel(
+            page, text=t("files_ready"), font=ui_font(size=11),
+            text_color=COLOR_MUTED, anchor="w", wraplength=860, justify="left")
+        self.files_status.grid(row=5, column=0, sticky="w")
+
+        self.refresh_pc_pane()
+        return page
+
+    def refresh_pc_pane(self) -> None:
+        if not hasattr(self, "pc_tree"):
+            return
+        for item in self.pc_tree.get_children():
+            self.pc_tree.delete(item)
+        directory = self._pc_dir
+        try:
+            self.pc_path_entry.delete(0, "end")
+            self.pc_path_entry.insert(0, directory)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            entries = sorted(os.scandir(directory),
+                             key=lambda e: (not e.is_dir(), e.name.lower()))
+        except OSError as exc:
+            self.log(f"Не удалось открыть папку ПК: {exc}", "error")
+            return
+        self.pc_tree.insert("", "end", iid="..", values=("📁 ..", ""), tags=("dir",))
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir()
+                size = "" if is_dir else format_size(entry.stat().st_size)
+            except OSError:
+                is_dir, size = False, ""
+            prefix = "📁 " if is_dir else "📄 "
+            self.pc_tree.insert("", "end", iid=entry.path,
+                                values=(prefix + entry.name, size),
+                                tags=("dir" if is_dir else "file",))
+
+    def refresh_files_panes(self) -> None:
+        self.refresh_pc_pane()
+        self._run_task(self._refresh_phone_pane_worker)
+
+    def _refresh_phone_pane_worker(self) -> None:
+        directory = self._phone_dir
+        code, out = self._capture([ADB, "shell", "ls", "-la", directory], timeout=20.0)
+        if code < 0 or not out.strip():
+            self.log(t("files_phone_not_found"), "warn")
+            self.after(0, lambda: self.files_status.configure(
+                text=t("files_phone_not_found"), text_color=COLOR_ERR))
+            return
+        rows = self._parse_ls(out)
+        self.after(0, lambda: self._render_phone_rows(rows))
+
+    @staticmethod
+    def _parse_ls(output: str) -> list[tuple[str, bool, str]]:
+        rows: list[tuple[str, bool, str]] = []
+        for line in output.splitlines():
+            line = line.strip()
+            if not line or line[0] not in "-dl":
+                continue
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            is_dir = parts[0].startswith("d")
+            name = parts[-1]
+            if name in (".", ".."):
+                continue
+            size = parts[4] if len(parts) >= 5 and parts[4].isdigit() else ""
+            rows.append((name, is_dir, size))
+        return rows
+
+    def _render_phone_rows(self, rows: list[tuple[str, bool, str]]) -> None:
+        if not hasattr(self, "phone_tree"):
+            return
+        for item in self.phone_tree.get_children():
+            self.phone_tree.delete(item)
+        self.phone_tree.insert("", "end", iid="..", values=("📁 ..", ""), tags=("dir",))
+        base = self._phone_dir.rstrip("/")
+        for name, is_dir, size in rows:
+            prefix = "📁 " if is_dir else "📄 "
+            human = "" if is_dir else (format_size(int(size)) if size.isdigit() else size)
+            self.phone_tree.insert("", "end", iid=f"{base}/{name}",
+                                   values=(prefix + name, human),
+                                   tags=("dir" if is_dir else "file",))
+        self.files_status.configure(text=t("files_ready"), text_color=COLOR_MUTED)
+
+    def _set_phone_dir(self, path: str) -> None:
+        self._phone_dir = path or "/sdcard"
+        if hasattr(self, "phone_path_entry"):
+            self.phone_path_entry.delete(0, "end")
+            self.phone_path_entry.insert(0, self._phone_dir)
+        self._run_task(self._refresh_phone_pane_worker)
+
+    def phone_goto_entry(self) -> None:
+        self._set_phone_dir(self.phone_path_entry.get().strip() or "/sdcard")
+
+    def pc_goto_entry(self) -> None:
+        path = self.pc_path_entry.get().strip()
+        if os.path.isdir(path):
+            self._pc_dir = path
+            self.refresh_pc_pane()
+        else:
+            self.log(f"Папка не найдена: {path}", "warn")
+
+    def _pc_activate(self, _event=None) -> None:
+        selection = self.pc_tree.selection()
+        if not selection:
+            return
+        iid = selection[0]
+        if iid == "..":
+            self._pc_dir = os.path.dirname(self._pc_dir.rstrip("\\/")) or self._pc_dir
+            self.refresh_pc_pane()
+        elif os.path.isdir(iid):
+            self._pc_dir = iid
+            self.refresh_pc_pane()
+
+    def _phone_activate(self, _event=None) -> None:
+        selection = self.phone_tree.selection()
+        if not selection:
+            return
+        iid = selection[0]
+        if iid == "..":
+            parent = self._phone_dir.rstrip("/").rsplit("/", 1)[0] or "/"
+            self._set_phone_dir(parent or "/")
+            return
+        tags = self.phone_tree.item(iid, "tags")
+        if tags and "dir" in tags:
+            self._set_phone_dir(iid)
+
+    def _pc_selection_paths(self) -> list[str]:
+        return [iid for iid in self.pc_tree.selection()
+                if iid != ".." and os.path.exists(iid)]
+
+    def _phone_selection_names(self) -> list[str]:
+        return [iid for iid in self.phone_tree.selection() if iid != ".."]
+
+    def transfer_pc_to_phone(self) -> None:
+        paths = self._pc_selection_paths()
+        if not paths:
+            messagebox.showinfo(t("files_heading"), t("files_select_first"), parent=self)
+            return
+        self._run_task(lambda: self._push_worker(paths))
+
+    def _push_worker(self, paths: list[str]) -> None:
+        self.log("=== Отправка файлов на телефон ===", "section")
+        for path in paths:
+            code = self._transfer_with_progress(
+                [ADB, "push", path, self._phone_dir.rstrip("/") + "/"],
+                os.path.basename(path))
+            if code != 0:
+                self.log(f"Не удалось отправить: {path}", "error")
+        self._refresh_phone_pane_worker()
+
+    def transfer_phone_to_pc(self) -> None:
+        paths = self._phone_selection_names()
+        if not paths:
+            messagebox.showinfo(t("files_heading"), t("files_select_first"), parent=self)
+            return
+        self._run_task(lambda: self._pull_worker(paths))
+
+    def _pull_worker(self, paths: list[str]) -> None:
+        self.log("=== Копирование файлов с телефона ===", "section")
+        for remote in paths:
+            code = self._transfer_with_progress(
+                [ADB, "pull", remote, self._pc_dir], os.path.basename(remote))
+            if code != 0:
+                self.log(f"Не удалось скопировать: {remote}", "error")
+        self.after(0, self.refresh_pc_pane)
+
+    def _transfer_with_progress(self, args: list[str], label: str) -> int:
+        self.log("$ " + " ".join(args), "cmd")
+        self.after(0, lambda: (
+            self.files_progress.grid(),
+            self.files_progress.set(0),
+            self.files_status.configure(text=label, text_color=COLOR_MUTED),
+        ))
+        try:
+            process = subprocess.Popen(
+                args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                errors="replace", bufsize=1, creationflags=popen_flags(),
+                cwd=TOOLS_DIR,
+            )
+        except OSError as exc:
+            self.log(f"Ошибка запуска: {exc}", "error")
+            return -1
+        assert process.stdout is not None
+        percent_re = re.compile(r"\[\s*(\d+)%\]")
+        for line in process.stdout:
+            match = percent_re.search(line)
+            if match:
+                percent = int(match.group(1)) / 100.0
+                self.after(0, lambda p=percent: self.files_progress.set(p))
+            stripped = line.strip()
+            if stripped:
+                self._log_command_line(stripped)
+        code = process.wait()
+        self.after(0, lambda: self.files_status.configure(
+            text=t("files_done") if code == 0 else t("files_error"),
+            text_color=COLOR_OK if code == 0 else COLOR_ERR))
+        return code
+
+    def phone_new_folder(self) -> None:
+        name = self._ask_text(t("files_new_folder"), t("files_folder_name"))
+        if not name:
+            return
+        target = self._phone_dir.rstrip("/") + "/" + name
+
+        def worker() -> None:
+            self.log(f"=== {t('files_new_folder')} ===", "section")
+            self._stream_process([ADB, "shell", "mkdir", "-p", target])
+            self._refresh_phone_pane_worker()
+
+        self._run_task(worker)
+
+    def phone_delete(self) -> None:
+        paths = self._phone_selection_names()
+        if not paths:
+            messagebox.showinfo(t("files_heading"), t("files_select_first"), parent=self)
+            return
+        if not messagebox.askyesno(
+                t("files_delete"), t("files_delete_confirm", count=len(paths)), parent=self):
+            return
+
+        def worker() -> None:
+            self.log("=== Удаление файлов на телефоне ===", "section")
+            for remote in paths:
+                self._stream_process([ADB, "shell", "rm", "-rf", remote])
+            self._refresh_phone_pane_worker()
+
+        self._run_task(worker)
+
+    def phone_rename(self) -> None:
+        paths = self._phone_selection_names()
+        if len(paths) != 1:
+            messagebox.showinfo(t("files_rename"), t("files_select_one"), parent=self)
+            return
+        old = paths[0]
+        new_name = self._ask_text(t("files_rename"), t("files_new_name"),
+                                  os.path.basename(old))
+        if not new_name:
+            return
+        new_path = old.rsplit("/", 1)[0] + "/" + new_name
+
+        def worker() -> None:
+            self.log(f"=== {t('files_rename')} ===", "section")
+            self._stream_process([ADB, "shell", "mv", old, new_path])
+            self._refresh_phone_pane_worker()
+
+        self._run_task(worker)
+
+    def _ask_text(self, title: str, prompt: str, initial: str = "") -> str | None:
+        dialog = ctk.CTkToplevel(self)
+        dialog.title(title)
+        dialog.geometry("440x190")
+        dialog.configure(fg_color=COLOR_BG)
+        dialog.transient(self)
+        try:
+            dialog.grab_set()
+        except Exception:  # noqa: BLE001
+            pass
+        ctk.CTkLabel(dialog, text=prompt, font=ui_font(size=13),
+                     text_color=COLOR_TEXT, wraplength=400, justify="left").pack(
+            padx=20, pady=(20, 8), anchor="w")
+        entry = ctk.CTkEntry(dialog, height=36, corner_radius=8, fg_color=COLOR_BG,
+                             border_color=COLOR_BORDER, text_color=COLOR_TEXT,
+                             font=ui_font(size=12))
+        entry.pack(fill="x", padx=20)
+        entry.insert(0, initial)
+        result: dict = {"value": None}
+
+        def on_ok() -> None:
+            result["value"] = entry.get().strip()
+            dialog.destroy()
+
+        buttons = ctk.CTkFrame(dialog, fg_color="transparent")
+        buttons.pack(fill="x", padx=20, pady=16)
+        ctk.CTkButton(buttons, text=t("bl_cancel"), width=120, height=36,
+                      fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+                      font=ui_font(size=12), command=dialog.destroy).pack(
+            side="right", padx=(8, 0))
+        ctk.CTkButton(buttons, text="OK", width=120, height=36, fg_color=COLOR_ACCENT,
+                      hover_color=COLOR_ACCENT_HOVER,
+                      font=ui_font(size=12, weight="bold"), command=on_ok).pack(side="right")
+        entry.bind("<Return>", lambda _e: on_ok())
+        entry.focus_set()
+        self.wait_window(dialog)
+        return result["value"]
+
+    def _dnd_press(self, source: str, event) -> None:
+        tree = self.pc_tree if source == "pc" else self.phone_tree
+        row = tree.identify_row(event.y)
+        if row:
+            tree.selection_set(row)
+            self._dnd_source = source
+        else:
+            self._dnd_source = None
+
+    def _dnd_release(self, source: str, event) -> None:
+        src = getattr(self, "_dnd_source", None)
+        self._dnd_source = None
+        if not src:
+            return
+        target = self._tree_name_of_widget(
+            self.winfo_containing(event.x_root, event.y_root))
+        if not target or target == src:
+            return
+        if src == "pc" and target == "phone":
+            self.transfer_pc_to_phone()
+        elif src == "phone" and target == "pc":
+            self.transfer_phone_to_pc()
+
+    def _tree_name_of_widget(self, widget):
+        while widget is not None:
+            if widget is getattr(self, "pc_tree", None):
+                return "pc"
+            if widget is getattr(self, "phone_tree", None):
+                return "phone"
+            try:
+                widget = widget.master
+            except Exception:  # noqa: BLE001
+                return None
+        return None
 
     # ------------------------------ Оживление ------------------------------
     def _build_revive_page(self) -> ctk.CTkScrollableFrame:
