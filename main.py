@@ -112,9 +112,9 @@ except Exception:  # noqa: BLE001
 # Константы
 # ---------------------------------------------------------------------------
 APP_NAME = "KitagawaUtilits"
-APP_VERSION = "8.0"
+APP_VERSION = "8.1"
 APP_SUBTITLE = "Простой и безопасный помощник для Android"
-APP_TITLE = "KitagawaUtilits v8.0"
+APP_TITLE = "KitagawaUtilits v8.1"
 
 # Репозиторий проекта: автопроверка обновлений и живой каталог прошивок.
 GITHUB_REPO = "Be3un4uk586/KitagawaUtilits"
@@ -129,20 +129,21 @@ IS_WINDOWS = sys.platform.startswith("win")
 IS_LINUX = sys.platform.startswith("linux")
 IS_MACOS = sys.platform == "darwin"
 
-# Soft Crimson / Warm Dark Slate
-COLOR_BG = "#121316"
-COLOR_CARD = "#1B1D23"
-COLOR_CARD_HOVER = "#252830"
-COLOR_BORDER = "#2C2E36"
-COLOR_ACCENT = "#C94A4A"
-COLOR_ACCENT_HOVER = "#B03E3E"
-COLOR_LAVENDER = "#C94A4A"
-COLOR_CYAN = "#C94A4A"
-COLOR_TEXT = "#E6E6E8"
-COLOR_MUTED = "#9CA0AA"
-COLOR_OK = "#8FD3B6"
-COLOR_WARN = "#B57C38"
-COLOR_ERR = "#D98A8A"
+# Animeon.cc — глубокий тёмно-фиолетовый неоновый стиль.
+COLOR_BG = "#0a0a12"           # фон окна и контента
+COLOR_CARD = "#1c1c28"         # карточки
+COLOR_CARD_HOVER = "#26263a"   # наведение/вторичные элементы
+COLOR_BORDER = "#2a2a38"       # рамки
+COLOR_PANEL = "#16161f"        # шапка, боковая панель, статус-бар
+COLOR_ACCENT = "#8b5cf6"       # акцент (фиолетовый)
+COLOR_ACCENT_HOVER = "#a855f7"  # акцент при наведении (ярче)
+COLOR_LAVENDER = "#8b5cf6"
+COLOR_CYAN = "#8b5cf6"
+COLOR_TEXT = "#f4f4f5"         # основной текст
+COLOR_MUTED = "#a1a1aa"        # приглушённый текст
+COLOR_OK = "#3ddc84"           # успех (зелёный Android)
+COLOR_WARN = "#e0a94a"
+COLOR_ERR = "#f26d6d"
 
 PARTITIONS = ["boot", "recovery", "init_boot", "vbmeta", "vendor_boot"]
 
@@ -377,6 +378,14 @@ def resource_path(relative_path: str) -> str:
     except AttributeError:
         base_path = os.path.abspath(os.path.dirname(__file__))
     return os.path.join(base_path, relative_path)
+
+
+# Тема оформления в стиле animeon.cc: тёмно-фиолетовый неон.
+try:
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme(resource_path("theme.json"))
+except Exception:  # noqa: BLE001
+    ctk.set_appearance_mode("dark")
 
 
 def application_dir() -> str:
@@ -2012,12 +2021,20 @@ class KitagawaUtilitsApp(ctk.CTk):
 
         ctk.set_appearance_mode("dark")
         self.title(APP_TITLE)
+        # Явный AppUserModelID: чтобы в панели задач Windows была наша иконка.
+        if IS_WINDOWS:
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                    "KitagawaUtilits"
+                )
+            except Exception:  # noqa: BLE001
+                pass
         try:
             self.iconbitmap(resource_path("app.ico"))
         except Exception:  # noqa: BLE001
             pass
-        self.geometry("1240x880")
-        self.minsize(1080, 740)
+        self.geometry("1200x800")
+        self.minsize(1040, 700)
         self.configure(fg_color=COLOR_BG)
 
         # Пока играет заставка, главное окно скрыто.
@@ -2049,6 +2066,12 @@ class KitagawaUtilitsApp(ctk.CTk):
         self._wizard_built: dict[int, bool] = {}
         self._log_collapsed = False
 
+        # Стартовый экран «Главная»: сводка о подключённом устройстве.
+        self._device_model: str | None = None
+        self._device_android: str = ""
+        self._battery_level: int | None = None
+        self._bootloader_state: bool | None = None
+
         # Данные для вкладки очистки.
         self._all_packages: list[str] = []
         self._scan_packages: list[str] = []
@@ -2062,7 +2085,7 @@ class KitagawaUtilitsApp(ctk.CTk):
         self._action_widgets: list[ctk.CTkBaseClass] = []
         self.pages: dict[str, ctk.CTkFrame] = {}
         self.nav_buttons: dict[str, ctk.CTkButton] = {}
-        self._current_page = "catalog"
+        self._current_page = "home"
 
         # Автопроверка обновлений на GitHub.
         self._update_info: dict | None = None
@@ -2076,7 +2099,7 @@ class KitagawaUtilitsApp(ctk.CTk):
         self._configure_log_tags()
 
         self.after(100, self._drain_log_queue)
-        self.show_page("catalog")
+        self.show_page("home")
         self._initial_logs()
         self._start_connection_watch()
         self.after(1500, self._check_updates_async)
@@ -2234,20 +2257,31 @@ class KitagawaUtilitsApp(ctk.CTk):
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
 
-        main = ctk.CTkFrame(self, fg_color="transparent")
-        main.grid(row=0, column=0, sticky="nsew")
-        main.grid_columnconfigure(1, weight=1)
-        main.grid_rowconfigure(0, weight=1)
+        # Верхняя шапка (60px).
+        self._build_header()
 
-        self._build_sidebar(main)
+        # Основная область: боковая панель + контент + журнал выполнения.
+        body = ctk.CTkFrame(self, fg_color=COLOR_BG, corner_radius=0)
+        body.grid(row=1, column=0, sticky="nsew")
+        body.grid_columnconfigure(1, weight=1)
+        body.grid_rowconfigure(0, weight=1)
 
-        self.content = ctk.CTkFrame(main, fg_color="transparent")
-        self.content.grid(row=0, column=1, sticky="nsew", padx=18, pady=(18, 8))
+        self._build_sidebar(body)
+
+        right = ctk.CTkFrame(body, fg_color="transparent")
+        right.grid(row=0, column=1, sticky="nsew")
+        right.grid_columnconfigure(0, weight=1)
+        right.grid_rowconfigure(0, weight=1)
+        self._right = right
+
+        self.content = ctk.CTkFrame(right, fg_color="transparent")
+        self.content.grid(row=0, column=0, sticky="nsew", padx=18, pady=(18, 8))
         self.content.grid_columnconfigure(0, weight=1)
         self.content.grid_rowconfigure(0, weight=1)
 
+        self.pages["home"] = self._build_home_page()
         self.pages["catalog"] = self._build_catalog_page()
         self.pages["manual"] = self._build_manual_page()
         self.pages["cleanup"] = self._build_cleanup_page()
@@ -2268,30 +2302,112 @@ class KitagawaUtilitsApp(ctk.CTk):
 
         self._build_log_panel()
 
+        # Нижний статус-бар (30px).
+        self._build_statusbar()
+
+    # ---------------------------- Шапка ----------------------------
+    def _build_header(self) -> None:
+        header = ctk.CTkFrame(self, height=60, fg_color=COLOR_PANEL, corner_radius=0)
+        header.grid(row=0, column=0, sticky="ew")
+        header.grid_propagate(False)
+        header.grid_columnconfigure(1, weight=1)
+
+        # Логотип с иконкой приложения.
+        logo = ctk.CTkFrame(header, fg_color="transparent")
+        logo.grid(row=0, column=0, sticky="w", padx=(18, 8))
+        self._header_icon = None
+        if Image is not None:
+            try:
+                ico = Image.open(resource_path("app.ico"))
+                self._header_icon = ctk.CTkImage(
+                    light_image=ico, dark_image=ico, size=(32, 32)
+                )
+                ctk.CTkLabel(logo, image=self._header_icon, text="").pack(
+                    side="left", padx=(0, 10)
+                )
+            except Exception:  # noqa: BLE001
+                self._header_icon = None
+        ctk.CTkLabel(
+            logo,
+            text=APP_NAME,
+            font=ui_font(size=20, weight="bold"),
+            text_color=COLOR_TEXT,
+        ).pack(side="left")
+
+        # Центральный поиск по устройствам (pill-форма).
+        self.device_search = ctk.CTkEntry(
+            header,
+            height=38,
+            corner_radius=19,
+            placeholder_text=t("search_devices_placeholder"),
+            fg_color=COLOR_CARD,
+            border_color=COLOR_BORDER,
+            text_color=COLOR_TEXT,
+            font=ui_font(size=13),
+        )
+        self.device_search.grid(row=0, column=1, sticky="ew", padx=24, pady=11)
+        self.device_search.bind("<Return>", self._on_device_search)
+
+        # Статус USB: цветная точка + текст.
+        usb = ctk.CTkFrame(header, fg_color="transparent")
+        usb.grid(row=0, column=2, sticky="e", padx=(8, 18))
+        self.usb_dot = ctk.CTkLabel(
+            usb, text="●", font=ui_font(size=16), text_color=COLOR_ERR
+        )
+        self.usb_dot.pack(side="left", padx=(0, 6))
+        self.usb_status_label = ctk.CTkLabel(
+            usb,
+            text=t("usb_waiting"),
+            font=ui_font(size=13, weight="bold"),
+            text_color=COLOR_MUTED,
+        )
+        self.usb_status_label.pack(side="left")
+        # Обратная совместимость: статус обновляется из watch-потока.
+        self.connection_badge = self.usb_status_label
+
+    # ---------------------------- Статус-бар ----------------------------
+    def _build_statusbar(self) -> None:
+        bar = ctk.CTkFrame(self, height=30, fg_color=COLOR_PANEL, corner_radius=0)
+        bar.grid(row=2, column=0, sticky="ew")
+        bar.grid_propagate(False)
+        bar.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            bar,
+            text=t("statusbar_version", version=APP_VERSION),
+            font=ui_font(size=11),
+            text_color=COLOR_MUTED,
+        ).grid(row=0, column=0, sticky="w", padx=16)
+        ctk.CTkLabel(
+            bar,
+            text=t("statusbar_language", lang=LANGUAGE_LABELS.get(LANG, "")),
+            font=ui_font(size=11),
+            text_color=COLOR_MUTED,
+        ).grid(row=0, column=1)
+        github = ctk.CTkLabel(
+            bar,
+            text=f"🐙 {t('statusbar_github')}",
+            font=ui_font(size=11, weight="bold"),
+            text_color=COLOR_ACCENT,
+        )
+        github.grid(row=0, column=2, sticky="e", padx=16)
+        github.bind("<Button-1>", lambda _e: webbrowser.open(GITHUB_REPO_URL))
+
     # ---------------------------- Боковая панель ----------------------------
     def _build_sidebar(self, parent: ctk.CTkFrame) -> None:
-        sidebar = ctk.CTkFrame(
-            parent,
-            width=268,
-            fg_color=COLOR_CARD,
-            corner_radius=16,
-            border_width=1,
-            border_color=COLOR_BORDER,
-        )
-        sidebar.grid(row=0, column=0, sticky="ns", padx=(18, 0), pady=18)
+        sidebar = ctk.CTkFrame(parent, width=220, fg_color=COLOR_PANEL, corner_radius=0)
+        sidebar.grid(row=0, column=0, sticky="ns")
         sidebar.grid_propagate(False)
         sidebar.grid_columnconfigure(0, weight=1)
         sidebar.grid_rowconfigure(0, weight=1)
 
-        # Прокручиваемая часть: заголовок, статус и кнопки вкладок.
-        # Если окно низкое, меню можно прокрутить колесиком мыши.
         scroll = ctk.CTkScrollableFrame(
             sidebar,
-            width=240,
+            width=200,
             fg_color="transparent",
             corner_radius=0,
             scrollbar_fg_color="transparent",
-            scrollbar_button_color=COLOR_CARD_HOVER,
+            scrollbar_button_color=COLOR_BORDER,
             scrollbar_button_hover_color=COLOR_ACCENT,
         )
         scroll.grid(row=0, column=0, sticky="nsew", padx=(0, 2))
@@ -2300,68 +2416,29 @@ class KitagawaUtilitsApp(ctk.CTk):
         ctk.CTkLabel(
             scroll,
             text=APP_NAME,
-            font=ui_font(size=21, weight="bold"),
+            font=ui_font(size=18, weight="bold"),
             text_color=COLOR_TEXT,
-            wraplength=210,
+            wraplength=180,
             justify="left",
-        ).pack(anchor="w", padx=20, pady=(20, 0))
-
+        ).pack(anchor="w", padx=18, pady=(18, 0))
         ctk.CTkLabel(
             scroll,
             text=t("version_label"),
-            font=ui_font(size=12, weight="bold"),
+            font=ui_font(size=11, weight="bold"),
             text_color=COLOR_ACCENT,
-        ).pack(anchor="w", padx=20, pady=(2, 2))
-
-        ctk.CTkLabel(
-            scroll,
-            text=t("app_subtitle"),
-            font=ui_font(size=11),
-            text_color=COLOR_MUTED,
-            wraplength=210,
-            justify="left",
-        ).pack(anchor="w", padx=20, pady=(4, 14))
-
-        self.connection_badge = ctk.CTkLabel(
-            scroll,
-            text=t("conn_waiting"),
-            fg_color=COLOR_CARD_HOVER,
-            text_color=COLOR_MUTED,
-            corner_radius=10,
-            height=34,
-            width=210,
-            font=ui_font(size=12, weight="bold"),
-        )
-        self.connection_badge.pack(fill="x", padx=14, pady=(0, 12))
-
-        self.wizard_button = ctk.CTkButton(
-            scroll,
-            text=f"🧭 {t('wiz_button')}",
-            anchor="w",
-            height=42,
-            corner_radius=10,
-            fg_color=COLOR_ACCENT,
-            hover_color=COLOR_ACCENT_HOVER,
-            text_color=COLOR_TEXT,
-            font=ui_font(size=12, weight="bold"),
-            command=self.open_first_flash_wizard,
-        )
-        self.wizard_button.pack(fill="x", padx=14, pady=(0, 12))
+        ).pack(anchor="w", padx=18, pady=(2, 12))
 
         nav_items = [
-            ("catalog", t("nav_catalog")),
-            ("manual", t("nav_manual")),
-            ("cleanup", t("nav_cleanup")),
-            ("tools", t("nav_tools")),
-            ("manage", t("nav_manage")),
-            ("revive", t("nav_revive")),
-            ("root", t("nav_root")),
-            ("files", t("nav_files")),
-            ("console", t("nav_console")),
-            ("journal", t("nav_journal")),
-            ("hardware", t("nav_hardware")),
-            ("guide", t("nav_guide")),
-            ("support", t("nav_support")),
+            ("home", t("tab_home")),
+            ("catalog", t("tab_firmware")),
+            ("cleanup", t("tab_debloat")),
+            ("hardware", t("tab_health")),
+            ("tools", t("tab_screen")),
+            ("manage", t("tab_bootloader")),
+            ("root", t("tab_root")),
+            ("files", t("tab_files")),
+            ("console", t("tab_console")),
+            ("journal", t("tab_journal")),
         ]
         for key, label in nav_items:
             button = ctk.CTkButton(
@@ -2369,37 +2446,82 @@ class KitagawaUtilitsApp(ctk.CTk):
                 text=label,
                 anchor="w",
                 height=44,
-                corner_radius=10,
+                corner_radius=20,
                 fg_color="transparent",
                 hover_color=COLOR_CARD_HOVER,
-                text_color=COLOR_TEXT,
-                font=ui_font(size=13, weight="bold"),
+                text_color=COLOR_MUTED,
+                font=ui_font(size=14, weight="bold"),
                 command=lambda page=key: self.show_page(page),
             )
-            button.pack(fill="x", padx=12, pady=3)
+            button.pack(fill="x", padx=10, pady=3)
             self.nav_buttons[key] = button
 
-        # Коралловая кнопка обновления: появляется, если на GitHub есть
-        # релиз новее текущей версии.
+        # Разделитель и второстепенные разделы (вся логика сохранена).
+        ctk.CTkFrame(scroll, height=1, fg_color=COLOR_BORDER).pack(
+            fill="x", padx=16, pady=(12, 6)
+        )
+        ctk.CTkLabel(
+            scroll,
+            text=t("nav_more"),
+            font=ui_font(size=10, weight="bold"),
+            text_color="#6b6b78",
+        ).pack(anchor="w", padx=20, pady=(0, 2))
+        for key, label in (
+            ("manual", t("nav_manual")),
+            ("revive", t("nav_revive")),
+            ("guide", t("nav_guide")),
+            ("support", t("nav_support")),
+        ):
+            button = ctk.CTkButton(
+                scroll,
+                text=label,
+                anchor="w",
+                height=36,
+                corner_radius=18,
+                fg_color="transparent",
+                hover_color=COLOR_CARD_HOVER,
+                text_color=COLOR_MUTED,
+                font=ui_font(size=12),
+                command=lambda page=key: self.show_page(page),
+            )
+            button.pack(fill="x", padx=12, pady=2)
+            self.nav_buttons[key] = button
+
+        # Мастер первой прошивки.
+        self.wizard_button = ctk.CTkButton(
+            scroll,
+            text=f"🧭 {t('wiz_button')}",
+            anchor="w",
+            height=42,
+            corner_radius=20,
+            fg_color=COLOR_ACCENT,
+            hover_color=COLOR_ACCENT_HOVER,
+            text_color=COLOR_TEXT,
+            font=ui_font(size=12, weight="bold"),
+            command=self.open_first_flash_wizard,
+        )
+        self.wizard_button.pack(fill="x", padx=12, pady=(14, 4))
+
+        # Кнопка обновления: появляется, если на GitHub есть релиз новее.
         self._update_button = ctk.CTkButton(
             scroll,
             text="🚀 Доступно обновление",
             anchor="w",
             height=42,
-            corner_radius=10,
+            corner_radius=20,
             fg_color=COLOR_ACCENT,
             hover_color=COLOR_ACCENT_HOVER,
             text_color=COLOR_TEXT,
-            font=ui_font(size=13, weight="bold"),
+            font=ui_font(size=12, weight="bold"),
             command=self._open_update,
         )
-        self._update_button.pack(fill="x", padx=12, pady=(14, 4))
+        self._update_button.pack(fill="x", padx=12, pady=(6, 4))
         if not self._update_info:
             self._update_button.pack_forget()
 
-        # Нижняя закреплённая часть: переключатель 5 языков всегда на виду.
+        # Нижняя закреплённая часть: выбор языка и настройки.
         footer = ctk.CTkFrame(sidebar, fg_color="transparent")
-        footer.grid(row=1, column=0, sticky="ew", padx=14, pady=(4, 12))
+        footer.grid(row=1, column=0, sticky="ew", padx=12, pady=(4, 10))
         ctk.CTkFrame(footer, height=1, fg_color=COLOR_BORDER).pack(
             fill="x", pady=(0, 8)
         )
@@ -2416,8 +2538,8 @@ class KitagawaUtilitsApp(ctk.CTk):
             language_row,
             values=[label for _code, label in LANGUAGES],
             height=32,
-            corner_radius=8,
-            fg_color=COLOR_CARD_HOVER,
+            corner_radius=16,
+            fg_color=COLOR_CARD,
             button_color=COLOR_ACCENT,
             button_hover_color=COLOR_ACCENT_HOVER,
             dropdown_fg_color=COLOR_CARD,
@@ -2429,12 +2551,18 @@ class KitagawaUtilitsApp(ctk.CTk):
         self.language_menu.set(LANGUAGE_LABELS.get(LANG, LANGUAGES[0][1]))
         self.language_menu.pack(side="left", fill="x", expand=True)
 
-        ctk.CTkLabel(
+        ctk.CTkButton(
             footer,
-            text=f"{APP_TITLE}  ·  Windows 10/11",
-            font=ui_font(size=10),
-            text_color="#6B6B72",
-        ).pack(anchor="w", padx=6, pady=(8, 0))
+            text=f"⚙️ {t('nav_settings')}",
+            anchor="w",
+            height=36,
+            corner_radius=18,
+            fg_color="transparent",
+            hover_color=COLOR_CARD_HOVER,
+            text_color=COLOR_MUTED,
+            font=ui_font(size=12),
+            command=self._settings_soon,
+        ).pack(fill="x", pady=(8, 0))
 
     def show_page(self, name: str) -> None:
         self._current_page = name
@@ -2445,9 +2573,195 @@ class KitagawaUtilitsApp(ctk.CTk):
                 page.grid_remove()
         for key, button in self.nav_buttons.items():
             if key == name:
-                button.configure(fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER)
+                button.configure(
+                    fg_color=COLOR_ACCENT,
+                    hover_color=COLOR_ACCENT_HOVER,
+                    text_color=COLOR_TEXT,
+                )
             else:
-                button.configure(fg_color="transparent", hover_color=COLOR_CARD_HOVER)
+                button.configure(
+                    fg_color="transparent",
+                    hover_color=COLOR_CARD_HOVER,
+                    text_color=COLOR_MUTED,
+                )
+        if name == "home":
+            self._render_home()
+
+    def _on_device_search(self, _event=None) -> None:
+        """Поиск по устройствам из шапки: переходим в каталог и фильтруем."""
+        query = self.device_search.get().strip()
+        if not query:
+            return
+        self.show_page("catalog")
+        if hasattr(self, "search_entry"):
+            self.search_entry.delete(0, "end")
+            self.search_entry.insert(0, query)
+            self._rebuild_cards()
+
+    def _settings_soon(self) -> None:
+        messagebox.showinfo(t("nav_settings"), t("settings_soon"), parent=self)
+
+    # ---------------------------- Стартовый экран ----------------------------
+    def _build_home_page(self) -> ctk.CTkScrollableFrame:
+        page = self._make_scroll_page()
+        self.home_body = ctk.CTkFrame(page, fg_color="transparent")
+        self.home_body.grid(row=0, column=0, sticky="ew")
+        self.home_body.grid_columnconfigure(0, weight=1)
+        self._render_home()
+        return page
+
+    def _chip(self, parent, text: str, fg: str = COLOR_CARD_HOVER,
+              color: str = COLOR_TEXT) -> ctk.CTkLabel:
+        """Мелкий pill-элемент статуса (чип)."""
+        return ctk.CTkLabel(
+            parent,
+            text=text,
+            font=ui_font(size=12, weight="bold"),
+            fg_color=fg,
+            text_color=color,
+            corner_radius=20,
+            height=28,
+        )
+
+    def _render_home(self) -> None:
+        """Перерисовывает стартовый экран по текущему состоянию подключения."""
+        if not hasattr(self, "home_body"):
+            return
+        for child in self.home_body.winfo_children():
+            child.destroy()
+
+        ctk.CTkLabel(
+            self.home_body,
+            text=f"🏠  {t('home_title')}",
+            font=ui_font(size=24, weight="bold"),
+            text_color=COLOR_TEXT,
+        ).grid(row=0, column=0, sticky="w", pady=(0, 12))
+
+        card = ctk.CTkFrame(
+            self.home_body,
+            fg_color=COLOR_CARD,
+            corner_radius=12,
+            border_width=1,
+            border_color=COLOR_BORDER,
+        )
+        card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        card.grid_columnconfigure(0, weight=1)
+
+        if bool(self._last_connection_state):
+            top = ctk.CTkFrame(card, fg_color="transparent")
+            top.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 8))
+            ctk.CTkLabel(top, text="📱", font=ui_font(size=40)).pack(
+                side="left", padx=(0, 16)
+            )
+            info = ctk.CTkFrame(top, fg_color="transparent")
+            info.pack(side="left", anchor="w")
+            ctk.CTkLabel(
+                info,
+                text=self._device_model or t("home_device_unknown"),
+                font=ui_font(size=24, weight="bold"),
+                text_color=COLOR_TEXT,
+            ).pack(anchor="w")
+            ctk.CTkLabel(
+                info,
+                text=t("home_device_title"),
+                font=ui_font(size=12),
+                text_color=COLOR_MUTED,
+            ).pack(anchor="w")
+
+            # Ряд чипов-статусов.
+            chips = ctk.CTkFrame(card, fg_color="transparent")
+            chips.grid(row=1, column=0, sticky="w", padx=16, pady=(0, 8))
+            level = self._battery_level
+            self._chip(
+                chips,
+                t("home_chip_battery", level=level if level is not None else "—"),
+            ).pack(side="left", padx=(0, 8))
+            if self._bootloader_state is True:
+                self._chip(
+                    chips, t("home_chip_bootloader"), fg="#23372a", color=COLOR_OK
+                ).pack(side="left", padx=(0, 8))
+            elif self._bootloader_state is False:
+                self._chip(
+                    chips, t("home_chip_bootloader_locked"), color=COLOR_MUTED
+                ).pack(side="left", padx=(0, 8))
+            self._chip(
+                chips,
+                t("home_chip_android", version=self._device_android or "—"),
+                fg="#2a2440",
+                color=COLOR_ACCENT,
+            ).pack(side="left")
+
+            # Прогресс-бар заряда батареи (фиолетовый).
+            bar = ctk.CTkProgressBar(
+                card, height=10, corner_radius=5,
+                progress_color=COLOR_ACCENT, fg_color=COLOR_BG,
+            )
+            bar.grid(row=2, column=0, sticky="ew", padx=16, pady=(4, 4))
+            bar.set((level or 0) / 100)
+
+            ctk.CTkLabel(
+                card,
+                text=t("home_section_quick"),
+                font=ui_font(size=14, weight="bold"),
+                text_color=COLOR_TEXT,
+            ).grid(row=3, column=0, sticky="w", padx=16, pady=(10, 6))
+
+            actions = ctk.CTkFrame(card, fg_color="transparent")
+            actions.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 16))
+            for col in range(4):
+                actions.grid_columnconfigure(col, weight=1)
+            quick = [
+                (f"⚡ {t('home_quick_flash')}", self._home_flash, True),
+                (f"💾 {t('home_quick_backup')}", self._home_backup, False),
+                (f"🧹 {t('home_quick_debloat')}", self._home_debloat, False),
+                (f"🛠 {t('home_quick_root')}", self._home_root, False),
+            ]
+            for col, (label, command, accent) in enumerate(quick):
+                ctk.CTkButton(
+                    actions,
+                    text=label,
+                    height=44,
+                    corner_radius=20,
+                    fg_color=COLOR_ACCENT if accent else COLOR_CARD_HOVER,
+                    hover_color=COLOR_ACCENT_HOVER if accent else COLOR_BORDER,
+                    text_color=COLOR_TEXT,
+                    font=ui_font(size=13, weight="bold"),
+                    command=command,
+                ).grid(
+                    row=0, column=col, sticky="ew",
+                    padx=(0 if col == 0 else 6, 0),
+                )
+        else:
+            empty = ctk.CTkFrame(card, fg_color="transparent")
+            empty.grid(row=0, column=0, sticky="ew", padx=16, pady=40)
+            ctk.CTkLabel(empty, text="🔌", font=ui_font(size=64)).pack()
+            ctk.CTkLabel(
+                empty,
+                text=t("home_waiting_usb"),
+                font=ui_font(size=22, weight="bold"),
+                text_color=COLOR_TEXT,
+            ).pack(pady=(8, 4))
+            ctk.CTkLabel(
+                empty,
+                text=t("home_waiting_hint"),
+                font=ui_font(size=12),
+                text_color=COLOR_MUTED,
+                wraplength=520,
+                justify="center",
+            ).pack()
+
+    def _home_flash(self) -> None:
+        self.show_page("catalog")
+
+    def _home_backup(self) -> None:
+        self.show_page("manage")
+        self.quick_backup()
+
+    def _home_debloat(self) -> None:
+        self.show_page("cleanup")
+
+    def _home_root(self) -> None:
+        self.show_page("root")
 
     def change_language(self, label: str) -> None:
         code = LABEL_TO_CODE.get(label)
@@ -2458,7 +2772,7 @@ class KitagawaUtilitsApp(ctk.CTk):
 
     def _rebuild_interface(self) -> None:
         """Мгновенно пересобирает интерфейс на выбранном языке."""
-        current = getattr(self, "_current_page", "catalog")
+        current = getattr(self, "_current_page", "home")
         for child in list(self.winfo_children()):
             if isinstance(child, tk.Toplevel):
                 continue
@@ -7910,9 +8224,9 @@ class KitagawaUtilitsApp(ctk.CTk):
 
     # ------------------------------ Журнал ------------------------------
     def _build_log_panel(self) -> None:
-        panel = ctk.CTkFrame(self, fg_color=COLOR_CARD, corner_radius=14,
+        panel = ctk.CTkFrame(self._right, fg_color=COLOR_CARD, corner_radius=12,
                              border_width=1, border_color=COLOR_BORDER)
-        panel.grid(row=1, column=0, sticky="ew", padx=18, pady=(8, 18))
+        panel.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 18))
         panel.grid_columnconfigure(0, weight=1)
 
         header = ctk.CTkFrame(panel, fg_color="transparent")
@@ -8217,16 +8531,17 @@ class KitagawaUtilitsApp(ctk.CTk):
         def apply() -> None:
             if connected:
                 self.connection_badge.configure(
-                    text=t("conn_connected"),
-                    fg_color="#233A31",
-                    text_color="#8FD3B6",
+                    text=t("usb_connected"), text_color=COLOR_OK
                 )
+                if hasattr(self, "usb_dot"):
+                    self.usb_dot.configure(text_color=COLOR_OK)
             else:
                 self.connection_badge.configure(
-                    text=t("conn_waiting"),
-                    fg_color=COLOR_CARD_HOVER,
-                    text_color=COLOR_MUTED,
+                    text=t("usb_waiting"), text_color=COLOR_MUTED
                 )
+                if hasattr(self, "usb_dot"):
+                    self.usb_dot.configure(text_color=COLOR_ERR)
+            self._render_home()
 
         self.after(0, apply)
 
@@ -8422,11 +8737,20 @@ class KitagawaUtilitsApp(ctk.CTk):
         self.log(f"Бренд: {brand or 'неизвестно'}", "info")
         self._set_status(f"телефон {model}", COLOR_OK)
 
+        # Сохраняем данные для стартового экрана «Главная».
+        self._device_model = model
+        _, ver_out = self._capture([ADB, "shell", "getprop", "ro.build.version.release"])
+        self._device_android = (
+            ver_out.strip().splitlines()[-1].strip() if ver_out.strip() else ""
+        )
+
         level = self._read_battery_level()
         if level is not None:
+            self._battery_level = level
             self.log(f"Заряд батареи: {level}%", "ok" if level >= 30 else "warn")
             self._set_battery(t("battery_level", level=level),
                               COLOR_OK if level >= 30 else COLOR_WARN)
+        self.after(0, self._render_home)
 
         match = self._find_firmware_for_device(model, codename)
         if not match:
