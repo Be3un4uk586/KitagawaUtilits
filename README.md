@@ -267,6 +267,39 @@ python -m nuitka --standalone --onefile --windows-console-mode=disable --windows
 запуск происходит мгновенно, а внутрь `.exe` уже упакованы `locales.json`, `firmwares.json`,
 `app.ico` и папка `tools` с `adb`/`fastboot`.
 
+### Сборка под Linux / macOS
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install nuitka
+
+# Linux (при необходимости установите tkinter: sudo apt install python3-tk)
+python -m nuitka --standalone --onefile \
+  --enable-plugin=tk-inter \
+  --include-package=customtkinter \
+  --include-data-files=app.ico=app.ico \
+  --include-data-files=locales.json=locales.json \
+  --include-data-files=firmwares.json=firmwares.json \
+  --assume-yes-for-downloads \
+  --output-dir=dist_nuitka \
+  --output-filename=KitagawaUtilits.bin \
+  main.py
+```
+
+Готовый файл появится в `dist_nuitka/KitagawaUtilits.bin`. Команда для **macOS** — такая же.
+
+> На Linux и macOS утилиты называются без расширения: положите в папку `tools` файлы
+> `adb` и `fastboot` (а не `adb.exe`/`fastboot.exe`). Программа сама выбирает правильные
+> имена по `sys.platform`.
+
+### Авто-сборка через GitHub Actions
+
+В репозитории настроен workflow `.github/workflows/build.yml`: при push в `main`, создании
+тега `v*` или ручном запуске он собирает приложение сразу под **Windows**, **Linux** и
+**macOS** и выкладывает готовые файлы в раздел **Artifacts** запуска.
+
 ---
 
 ## 📂 Структура проекта

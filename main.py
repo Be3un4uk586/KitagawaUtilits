@@ -73,6 +73,7 @@ import math
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -108,6 +109,11 @@ GITHUB_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/lates
 
 # Скрывает консольное окно Windows при запуске дочерних процессов.
 CREATE_NO_WINDOW = 0x08000000
+
+# Платформа: единый признак для ветвлений Windows / Linux / macOS.
+IS_WINDOWS = sys.platform.startswith("win")
+IS_LINUX = sys.platform.startswith("linux")
+IS_MACOS = sys.platform == "darwin"
 
 # Soft Crimson / Warm Dark Slate
 COLOR_BG = "#121316"
@@ -367,8 +373,9 @@ def application_dir() -> str:
 
 
 TOOLS_DIR = resource_path("tools")
-ADB = os.path.join(TOOLS_DIR, "adb.exe")
-FASTBOOT = os.path.join(TOOLS_DIR, "fastboot.exe")
+# На Windows утилиты называются adb.exe/fastboot.exe, на Linux/macOS — без .exe.
+ADB = os.path.join(TOOLS_DIR, "adb.exe" if IS_WINDOWS else "adb")
+FASTBOOT = os.path.join(TOOLS_DIR, "fastboot.exe" if IS_WINDOWS else "fastboot")
 FIRMWARES_FILE = resource_path("firmwares.json")
 DOWNLOADS_DIR = os.path.join(application_dir(), "downloads")
 REMOVED_FILE = os.path.join(application_dir(), "removed_packages.json")
@@ -1612,10 +1619,13 @@ class FirmwareDownloader:
 
     @staticmethod
     def _curl_path() -> str:
-        curl = os.path.join(
-            os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe"
-        )
-        return curl if os.path.isfile(curl) else ""
+        """Путь к системному curl: на Windows — System32, иначе — из PATH."""
+        if IS_WINDOWS:
+            curl = os.path.join(
+                os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe"
+            )
+            return curl if os.path.isfile(curl) else ""
+        return shutil.which("curl") or ""
 
     def _download(self, url: str) -> None:
         os.makedirs(FIRMWARE_DOWNLOAD_DIR, exist_ok=True)

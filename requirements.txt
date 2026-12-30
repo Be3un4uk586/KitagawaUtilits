@@ -1,3 +1,5 @@
 customtkinter
 pillow
+nuitka
+reportlab
 pyinstaller

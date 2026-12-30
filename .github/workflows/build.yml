@@ -1,0 +1,85 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: KitagawaUtilits-windows
+            output: KitagawaUtilits.exe
+          - os: ubuntu-latest
+            artifact: KitagawaUtilits-linux
+            output: KitagawaUtilits.bin
+          - os: macos-latest
+            artifact: KitagawaUtilits-macos
+            output: KitagawaUtilits.bin
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install tkinter (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install nuitka
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m nuitka --standalone --onefile `
+            --windows-console-mode=disable `
+            --windows-icon-from-ico=app.ico `
+            --enable-plugin=tk-inter `
+            --include-package=customtkinter `
+            --include-data-files=app.ico=app.ico `
+            --include-data-files=locales.json=locales.json `
+            --include-data-files=firmwares.json=firmwares.json `
+            --assume-yes-for-downloads `
+            --output-dir=dist_nuitka `
+            --output-filename=KitagawaUtilits.exe `
+            main.py
+
+      - name: Build (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          python -m nuitka --standalone --onefile \
+            --enable-plugin=tk-inter \
+            --include-package=customtkinter \
+            --include-data-files=app.ico=app.ico \
+            --include-data-files=locales.json=locales.json \
+            --include-data-files=firmwares.json=firmwares.json \
+            --assume-yes-for-downloads \
+            --output-dir=dist_nuitka \
+            --output-filename=KitagawaUtilits.bin \
+            main.py
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist_nuitka/${{ matrix.output }}
+          if-no-files-found: warn
