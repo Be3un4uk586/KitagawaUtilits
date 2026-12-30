@@ -391,6 +391,9 @@ LOCAL_DATA_DIR = os.path.join(
 FIRMWARES_CACHE_FILE = os.path.join(LOCAL_DATA_DIR, "firmwares_cache.json")
 SCRCPY_DIR = os.path.join(LOCAL_DATA_DIR, "scrcpy")
 
+# Журнал операций: все действия пользователя пишутся в %LOCALAPPDATA%\KitagawaUtilits\operations.log
+OPERATIONS_LOG_FILE = os.path.join(LOCAL_DATA_DIR, "operations.log")
+
 # Живой каталог прошивок: кнопка «Обновить базу» скачивает свежий JSON
 # прямо из GitHub-репозитория, без пересборки .exe.
 REMOTE_CATALOG_URL = (
@@ -2233,6 +2236,7 @@ class KitagawaUtilitsApp(ctk.CTk):
         self.pages["root"] = self._build_root_page()
         self.pages["files"] = self._build_files_page()
         self.pages["console"] = self._build_console_page()
+        self.pages["journal"] = self._build_journal_page()
 
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")
@@ -2330,6 +2334,7 @@ class KitagawaUtilitsApp(ctk.CTk):
             ("root", t("nav_root")),
             ("files", t("nav_files")),
             ("console", t("nav_console")),
+            ("journal", t("nav_journal")),
             ("hardware", t("nav_hardware")),
             ("guide", t("nav_guide")),
             ("support", t("nav_support")),
@@ -3957,6 +3962,8 @@ class KitagawaUtilitsApp(ctk.CTk):
         self._save_removed(removed)
         self.log(f"Готово: удалено {success} из {len(packages)} приложений.",
                  "ok" if success else "warn")
+        self.log_operation("debloat", "ok" if success else "fail",
+                           f"{success}/{len(packages)}")
         self.after(400, self.scan_cleanup)
 
     def restore_all_packages(self) -> None:
@@ -5010,6 +5017,8 @@ class KitagawaUtilitsApp(ctk.CTk):
             self.after(0, self._ask_reboot_recovery)
         else:
             self.log(t("root_flash_failed"), "error")
+        self.log_operation("flash_recovery", "ok" if code == 0 else "fail",
+                           os.path.basename(self._rec_path or ""))
 
     def _ask_reboot_recovery(self) -> None:
         if messagebox.askyesno(t("root_rec_flash_btn"), t("root_rec_reboot_ask"), parent=self):
@@ -6670,6 +6679,7 @@ class KitagawaUtilitsApp(ctk.CTk):
             self.log(t("bl_unlock_failed"), "error")
             self.after(0, lambda: messagebox.showerror(
                 t("bl_unlock"), t("bl_unlock_failed"), parent=self))
+        self.log_operation("unlock_bootloader", "ok" if code == 0 else "fail")
 
     def lock_bootloader(self) -> None:
         if not messagebox.askyesno(t("bl_lock"), t("bl_lock_confirm"), parent=self):
@@ -6693,6 +6703,7 @@ class KitagawaUtilitsApp(ctk.CTk):
             self.log(t("bl_lock_ok"), "ok")
         else:
             self.log(t("bl_lock_failed"), "error")
+        self.log_operation("lock_bootloader", "ok" if code == 0 else "fail")
 
     def open_mi_unlock(self) -> None:
         self._log_ts("=== Mi Unlock (Xiaomi) ===", "section")
@@ -7271,6 +7282,197 @@ class KitagawaUtilitsApp(ctk.CTk):
         if code == 0 and re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", value):
             return value
         return ""
+
+    # ------------------------------ Журнал ------------------------------
+    def _build_journal_page(self) -> ctk.CTkScrollableFrame:
+        page = self._make_scroll_page()
+
+        header = ctk.CTkFrame(page, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(header, text=t("journal_heading"),
+                     font=ui_font(size=22, weight="bold"),
+                     text_color=COLOR_TEXT).pack(anchor="w")
+        ctk.CTkLabel(header, text=t("journal_subtitle"), font=ui_font(size=12),
+                     text_color=COLOR_MUTED, wraplength=860,
+                     justify="left").pack(anchor="w", pady=(2, 0))
+
+        self._build_hint(page, 1, t("journal_hint"))
+
+        filters = ctk.CTkFrame(page, fg_color=COLOR_CARD, corner_radius=12,
+                               border_width=1, border_color=COLOR_BORDER)
+        filters.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        filters.grid_columnconfigure(3, weight=1)
+
+        ctk.CTkLabel(filters, text=t("journal_date"),
+                     font=ui_font(size=12, weight="bold"),
+                     text_color=COLOR_MUTED).grid(row=0, column=0, sticky="w",
+                                                  padx=(16, 6), pady=14)
+        self.journal_date_entry = ctk.CTkEntry(
+            filters, width=150, height=34, corner_radius=8, fg_color=COLOR_BG,
+            border_color=COLOR_BORDER, text_color=COLOR_TEXT,
+            placeholder_text=t("journal_date_ph"), font=ui_font(size=12))
+        self.journal_date_entry.grid(row=0, column=1, sticky="w", pady=14)
+
+        ctk.CTkLabel(filters, text=t("journal_type"),
+                     font=ui_font(size=12, weight="bold"),
+                     text_color=COLOR_MUTED).grid(row=0, column=2, sticky="w",
+                                                  padx=(16, 6), pady=14)
+        self._journal_type_tokens = {
+            t("journal_type_all"): "all",
+            t("journal_type_flash"): "flash",
+            t("journal_type_debloat"): "debloat",
+            t("journal_type_backup"): "backup",
+            t("journal_type_bootloader"): "bootloader",
+            t("journal_type_recovery"): "recovery",
+        }
+        self.journal_type_menu = ctk.CTkOptionMenu(
+            filters, values=list(self._journal_type_tokens.keys()), width=180, height=34,
+            corner_radius=8, fg_color=COLOR_CARD_HOVER, button_color=COLOR_ACCENT,
+            button_hover_color=COLOR_ACCENT_HOVER, dropdown_fg_color=COLOR_CARD,
+            dropdown_hover_color=COLOR_CARD_HOVER, font=ui_font(size=12))
+        self.journal_type_menu.set(t("journal_type_all"))
+        self.journal_type_menu.grid(row=0, column=3, sticky="w", pady=14)
+
+        apply_btn = ctk.CTkButton(
+            filters, text=t("journal_apply"), width=140, height=34, corner_radius=8,
+            fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=12, weight="bold"), command=self.refresh_journal)
+        apply_btn.grid(row=0, column=4, sticky="e", padx=(10, 8), pady=14)
+        self._action_widgets.append(apply_btn)
+        refresh_btn = ctk.CTkButton(
+            filters, text=t("journal_refresh"), width=140, height=34, corner_radius=8,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+            font=ui_font(size=12), command=self.refresh_journal)
+        refresh_btn.grid(row=0, column=5, sticky="e", padx=(0, 16), pady=14)
+        self._action_widgets.append(refresh_btn)
+
+        self.journal_status = ctk.CTkLabel(page, text="", font=ui_font(size=11),
+                                           text_color=COLOR_MUTED, anchor="w")
+        self.journal_status.grid(row=3, column=0, sticky="w")
+
+        self.journal_box = ctk.CTkTextbox(
+            page, height=340, fg_color="#0E0F12", border_width=1,
+            border_color=COLOR_BORDER, corner_radius=10,
+            font=ui_font(family="Consolas", size=12), text_color=COLOR_TEXT, wrap="word")
+        self.journal_box.grid(row=4, column=0, sticky="ew", pady=(6, 10))
+        widget = getattr(self.journal_box, "_textbox", self.journal_box)
+        widget.tag_config("ok", foreground="#8FD3B6")
+        widget.tag_config("error", foreground="#D98A8A")
+        widget.tag_config("warn", foreground="#C99A5B")
+        widget.tag_config("muted", foreground=COLOR_MUTED)
+
+        rollback = ctk.CTkFrame(page, fg_color="transparent")
+        rollback.grid(row=5, column=0, sticky="ew")
+        debloat_btn = ctk.CTkButton(
+            rollback, text=t("journal_rollback_debloat"), height=40, corner_radius=10,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+            font=ui_font(size=12, weight="bold"), command=self.restore_all_packages)
+        debloat_btn.pack(side="left", padx=(0, 10))
+        self._action_widgets.append(debloat_btn)
+        fw_btn = ctk.CTkButton(
+            rollback, text=t("journal_rollback_firmware"), height=40, corner_radius=10,
+            fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=12, weight="bold"), command=self.journal_rollback_firmware)
+        fw_btn.pack(side="left")
+        self._action_widgets.append(fw_btn)
+
+        self.refresh_journal()
+        return page
+
+    def log_operation(self, action: str, result: str, details: str = "") -> None:
+        line = (f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] "
+                f"{action} | {result} | {details}").rstrip()
+        try:
+            os.makedirs(LOCAL_DATA_DIR, exist_ok=True)
+            with open(OPERATIONS_LOG_FILE, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+        self.log(line, "muted")
+
+    @staticmethod
+    def _parse_journal_line(line: str) -> dict | None:
+        match = re.match(r"\[([^\]]+)\]\s*(.*)", line.strip())
+        if not match:
+            return None
+        parts = [part.strip() for part in match.group(2).split("|")]
+        return {
+            "timestamp": match.group(1),
+            "action": parts[0] if parts else "",
+            "result": parts[1] if len(parts) > 1 else "",
+            "details": " | ".join(parts[2:]) if len(parts) > 2 else "",
+            "raw": line.strip(),
+        }
+
+    def _load_journal_entries(self) -> list[dict]:
+        entries: list[dict] = []
+        try:
+            with open(OPERATIONS_LOG_FILE, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    entry = self._parse_journal_line(line)
+                    if entry:
+                        entries.append(entry)
+        except FileNotFoundError:
+            pass
+        except Exception:  # noqa: BLE001
+            pass
+        return entries
+
+    @staticmethod
+    def _journal_type_match(action: str, token: str) -> bool:
+        if token == "all":
+            return True
+        if token == "flash":
+            return action in ("flash", "sideload")
+        if token == "bootloader":
+            return "bootloader" in action
+        if token == "recovery":
+            return "recovery" in action
+        return action == token
+
+    def refresh_journal(self) -> None:
+        if not hasattr(self, "journal_box"):
+            return
+        date_filter = self.journal_date_entry.get().strip()
+        token = "all"
+        if hasattr(self, "_journal_type_tokens"):
+            token = self._journal_type_tokens.get(self.journal_type_menu.get(), "all")
+        entries = self._load_journal_entries()
+        widget = getattr(self.journal_box, "_textbox", self.journal_box)
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        shown = 0
+        for entry in entries:
+            if date_filter and date_filter not in entry["timestamp"]:
+                continue
+            if not self._journal_type_match(entry["action"], token):
+                continue
+            result_low = entry["result"].lower()
+            if "fail" in result_low or "error" in result_low:
+                tag = "error"
+            elif result_low in ("ok", "done", "requested"):
+                tag = "ok"
+            else:
+                tag = "muted"
+            widget.insert("end", entry["raw"] + "\n", tag)
+            shown += 1
+        widget.configure(state="disabled")
+        self.journal_status.configure(text=t("journal_shown", count=shown))
+
+    def journal_rollback_firmware(self) -> None:
+        entries = [entry for entry in self._load_journal_entries()
+                   if entry["action"] in ("flash", "sideload")]
+        if not entries:
+            messagebox.showinfo(t("journal_heading"), t("journal_no_flash"), parent=self)
+            return
+        last = entries[-1]
+        if not messagebox.askyesno(
+                t("journal_heading"),
+                t("journal_rollback_confirm", details=last["details"]), parent=self):
+            return
+        self.log_operation("rollback_firmware", "requested", last["details"])
+        self.show_page("catalog")
+        messagebox.showinfo(t("journal_heading"), t("journal_rollback_hint"), parent=self)
 
     # ------------------------------ Инструкция ------------------------------
     def _build_guide_page(self) -> ctk.CTkScrollableFrame:
@@ -8700,6 +8902,8 @@ class KitagawaUtilitsApp(ctk.CTk):
             else:
                 self.log(f"Прошивка раздела «{partition}» завершилась с ошибкой "
                          f"(код {code}).", "error")
+            self.log_operation("flash", "ok" if code == 0 else "fail",
+                               f"{partition}: {os.path.basename(image)}")
 
         self._run_task(worker)
 
@@ -8744,6 +8948,8 @@ class KitagawaUtilitsApp(ctk.CTk):
                 self.log("Прошивка успешно установлена.", "ok")
             else:
                 self.log(f"Установка завершилась с ошибкой (код {code}).", "error")
+            self.log_operation("sideload", "ok" if code == 0 else "fail",
+                               os.path.basename(archive))
 
         self._run_task(worker)
 
@@ -8869,6 +9075,7 @@ class KitagawaUtilitsApp(ctk.CTk):
 
         self._set_backup_progress(1.0, f"Бэкап готов: {folder}", COLOR_OK)
         self.log(f"Бэкап завершён: {folder}", "ok")
+        self.log_operation("backup", "ok", folder)
         self.after(
             0,
             lambda: messagebox.showinfo(
