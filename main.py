@@ -1950,6 +1950,8 @@ class KitagawaUtilitsApp(ctk.CTk):
         self._img_path: str | None = None
         self._zip_path: str | None = None
         self._checksum_path: str | None = None
+        self._rec_path: str | None = None
+        self._boot_path: str | None = None
         self._log_collapsed = False
 
         # Данные для вкладки очистки.
@@ -2160,6 +2162,7 @@ class KitagawaUtilitsApp(ctk.CTk):
         self.pages["guide"] = self._build_guide_page()
         self.pages["support"] = self._build_support_page()
         self.pages["revive"] = self._build_revive_page()
+        self.pages["root"] = self._build_root_page()
 
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")
@@ -2240,6 +2243,7 @@ class KitagawaUtilitsApp(ctk.CTk):
             ("tools", t("nav_tools")),
             ("manage", t("nav_manage")),
             ("revive", t("nav_revive")),
+            ("root", t("nav_root")),
             ("hardware", t("nav_hardware")),
             ("guide", t("nav_guide")),
             ("support", t("nav_support")),
@@ -4370,6 +4374,378 @@ class KitagawaUtilitsApp(ctk.CTk):
                 "скачайте прошивку заново. Не устанавливайте такой файл!",
                 parent=self,
             )
+
+    # ------------------------------ Рут и рекавери ------------------------------
+    def _build_root_page(self) -> ctk.CTkScrollableFrame:
+        page = self._make_scroll_page()
+
+        header = ctk.CTkFrame(page, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(
+            header,
+            text=t("root_heading"),
+            font=ui_font(size=22, weight="bold"),
+            text_color=COLOR_TEXT,
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            header,
+            text=t("root_subtitle"),
+            font=ui_font(size=12),
+            text_color=COLOR_MUTED,
+            wraplength=860,
+            justify="left",
+        ).pack(anchor="w", pady=(2, 0))
+
+        self._build_hint(page, 1, t("root_hint"))
+
+        # --- Прошивка рекавери ---
+        rec_card = ctk.CTkFrame(
+            page, fg_color=COLOR_CARD, corner_radius=14,
+            border_width=1, border_color=COLOR_BORDER,
+        )
+        rec_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        rec_card.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            rec_card, text=t("root_rec_title"),
+            font=ui_font(size=15, weight="bold"), text_color=COLOR_TEXT,
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=18, pady=(16, 2))
+
+        ctk.CTkLabel(
+            rec_card, text=t("root_rec_desc"),
+            font=ui_font(size=11), text_color=COLOR_MUTED,
+            wraplength=820, justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", padx=18, pady=(0, 8))
+
+        ctk.CTkLabel(
+            rec_card, text=t("root_rec_file"),
+            font=ui_font(size=12, weight="bold"), text_color=COLOR_MUTED,
+        ).grid(row=2, column=0, sticky="w", padx=18, pady=4)
+
+        rec_row = ctk.CTkFrame(rec_card, fg_color="transparent")
+        rec_row.grid(row=2, column=1, sticky="ew", padx=(8, 18), pady=4)
+        rec_row.grid_columnconfigure(0, weight=1)
+
+        self.rec_entry = ctk.CTkEntry(
+            rec_row, height=36, corner_radius=8, fg_color=COLOR_BG,
+            border_color=COLOR_BORDER, text_color=COLOR_TEXT,
+            placeholder_text=t("root_no_file"), state="readonly", font=ui_font(size=12),
+        )
+        self.rec_entry.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+
+        rec_pick = ctk.CTkButton(
+            rec_row, text=t("root_rec_pick"), width=150, height=36, corner_radius=8,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35", font=ui_font(size=12),
+            command=self.choose_recovery_img,
+        )
+        rec_pick.grid(row=0, column=1)
+        self._action_widgets.append(rec_pick)
+
+        rec_buttons = ctk.CTkFrame(rec_card, fg_color="transparent")
+        rec_buttons.grid(row=3, column=0, columnspan=2, sticky="w", padx=18, pady=(10, 8))
+
+        rec_flash = ctk.CTkButton(
+            rec_buttons, text=f"⚡ {t('root_rec_flash_btn')}", width=260, height=42,
+            corner_radius=10, fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=13, weight="bold"), command=self.flash_recovery,
+        )
+        rec_flash.pack(side="left", padx=(0, 10))
+        self._action_widgets.append(rec_flash)
+
+        rec_reboot = ctk.CTkButton(
+            rec_buttons, text=t("root_rec_reboot"), width=220, height=42, corner_radius=10,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+            font=ui_font(size=12, weight="bold"), command=self.reboot_recovery,
+        )
+        rec_reboot.pack(side="left")
+        self._action_widgets.append(rec_reboot)
+
+        ctk.CTkLabel(
+            rec_card, text=t("root_rec_codename"),
+            font=ui_font(size=12, weight="bold"), text_color=COLOR_MUTED,
+        ).grid(row=4, column=0, sticky="w", padx=18, pady=4)
+
+        codename_row = ctk.CTkFrame(rec_card, fg_color="transparent")
+        codename_row.grid(row=4, column=1, sticky="ew", padx=(8, 18), pady=4)
+
+        self.rec_codename_entry = ctk.CTkEntry(
+            codename_row, height=36, corner_radius=8, fg_color=COLOR_BG,
+            border_color=COLOR_BORDER, text_color=COLOR_TEXT,
+            placeholder_text=t("root_codename_placeholder"), font=ui_font(size=12),
+        )
+        self.rec_codename_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
+
+        ctk.CTkButton(
+            codename_row, text=t("root_twrp"), width=150, height=36, corner_radius=8,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35", font=ui_font(size=12),
+            command=lambda: self.open_recovery_download("twrp"),
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            codename_row, text=t("root_orangefox"), width=150, height=36, corner_radius=8,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35", font=ui_font(size=12),
+            command=lambda: self.open_recovery_download("orangefox"),
+        ).pack(side="left")
+
+        ctk.CTkLabel(
+            rec_card, text=t("root_rec_note"),
+            font=ui_font(size=11), text_color=COLOR_WARN,
+            wraplength=820, justify="left",
+        ).grid(row=5, column=0, columnspan=2, sticky="w", padx=18, pady=(6, 16))
+
+        # --- Magisk ---
+        magisk_card = ctk.CTkFrame(
+            page, fg_color=COLOR_CARD, corner_radius=14,
+            border_width=1, border_color=COLOR_BORDER,
+        )
+        magisk_card.grid(row=3, column=0, sticky="ew", pady=(0, 10))
+        magisk_card.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            magisk_card, text=t("root_magisk_title"),
+            font=ui_font(size=15, weight="bold"), text_color=COLOR_TEXT,
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=18, pady=(16, 2))
+
+        ctk.CTkLabel(
+            magisk_card, text=t("root_magisk_desc"),
+            font=ui_font(size=11), text_color=COLOR_MUTED,
+            wraplength=820, justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", padx=18, pady=(0, 8))
+
+        ctk.CTkLabel(
+            magisk_card, text=t("root_magisk_file"),
+            font=ui_font(size=12, weight="bold"), text_color=COLOR_MUTED,
+        ).grid(row=2, column=0, sticky="w", padx=18, pady=4)
+
+        magisk_row = ctk.CTkFrame(magisk_card, fg_color="transparent")
+        magisk_row.grid(row=2, column=1, sticky="ew", padx=(8, 18), pady=4)
+        magisk_row.grid_columnconfigure(0, weight=1)
+
+        self.magisk_entry = ctk.CTkEntry(
+            magisk_row, height=36, corner_radius=8, fg_color=COLOR_BG,
+            border_color=COLOR_BORDER, text_color=COLOR_TEXT,
+            placeholder_text=t("root_no_file"), state="readonly", font=ui_font(size=12),
+        )
+        self.magisk_entry.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+
+        magisk_pick = ctk.CTkButton(
+            magisk_row, text=t("root_magisk_pick"), width=150, height=36, corner_radius=8,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35", font=ui_font(size=12),
+            command=self.choose_boot_img,
+        )
+        magisk_pick.grid(row=0, column=1)
+        self._action_widgets.append(magisk_pick)
+
+        magisk_install = ctk.CTkButton(
+            magisk_card, text=f"🛡 {t('root_magisk_install')}", height=42, corner_radius=10,
+            fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=13, weight="bold"), command=self.install_magisk,
+        )
+        magisk_install.grid(row=3, column=0, columnspan=2, sticky="ew", padx=18,
+                            pady=(10, 16))
+        self._action_widgets.append(magisk_install)
+
+        # --- Удаление рута ---
+        remove_card = ctk.CTkFrame(
+            page, fg_color=COLOR_CARD, corner_radius=14,
+            border_width=1, border_color=COLOR_BORDER,
+        )
+        remove_card.grid(row=4, column=0, sticky="ew", pady=(0, 10))
+        remove_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            remove_card, text=t("root_remove_title"),
+            font=ui_font(size=15, weight="bold"), text_color=COLOR_TEXT,
+        ).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 4))
+
+        ctk.CTkLabel(
+            remove_card, text=t("root_remove_desc"),
+            font=ui_font(size=11), text_color=COLOR_MUTED,
+            wraplength=820, justify="left",
+        ).grid(row=1, column=0, sticky="w", padx=18, pady=(0, 10))
+
+        remove_btn = ctk.CTkButton(
+            remove_card, text=f"🧹 {t('root_remove_btn')}", width=300, height=42,
+            corner_radius=10, fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+            font=ui_font(size=13, weight="bold"), command=self.remove_root,
+        )
+        remove_btn.grid(row=2, column=0, sticky="w", padx=18, pady=(0, 16))
+        self._action_widgets.append(remove_btn)
+
+        # --- Nandroid бэкап ---
+        backup_card = ctk.CTkFrame(
+            page, fg_color=COLOR_CARD, corner_radius=14,
+            border_width=1, border_color=COLOR_BORDER,
+        )
+        backup_card.grid(row=5, column=0, sticky="ew")
+        backup_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            backup_card, text=t("root_nandroid_title"),
+            font=ui_font(size=15, weight="bold"), text_color=COLOR_TEXT,
+        ).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 4))
+
+        ctk.CTkLabel(
+            backup_card, text=t("root_nandroid_desc"),
+            font=ui_font(size=11), text_color=COLOR_MUTED,
+            wraplength=820, justify="left",
+        ).grid(row=1, column=0, sticky="w", padx=18, pady=(0, 10))
+
+        nand_btn = ctk.CTkButton(
+            backup_card, text=f"💾 {t('root_nandroid_btn')}", width=340, height=42,
+            corner_radius=10, fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=13, weight="bold"), command=self.nandroid_backup,
+        )
+        nand_btn.grid(row=2, column=0, sticky="w", padx=18, pady=(0, 16))
+        self._action_widgets.append(nand_btn)
+
+        return page
+
+    def choose_recovery_img(self) -> None:
+        path = filedialog.askopenfilename(
+            title=t("root_rec_pick"),
+            filetypes=[("Recovery image", "*.img"), ("Все файлы", "*.*")],
+        )
+        if path:
+            self._rec_path = path
+            self._set_entry_text(self.rec_entry, os.path.basename(path))
+
+    def flash_recovery(self) -> None:
+        if not self._rec_path or not os.path.isfile(self._rec_path):
+            messagebox.showwarning(t("root_rec_flash_btn"), t("root_need_file"), parent=self)
+            return
+        if not messagebox.askyesno(t("root_rec_flash_btn"), t("root_rec_confirm"), parent=self):
+            return
+        self._run_task(self._flash_recovery_worker)
+
+    def _flash_recovery_worker(self) -> None:
+        self._log_ts("=== Прошивка рекавери ===", "section")
+        if not self._require_battery(50, "прошивки рекавери"):
+            return
+        code, out = self._capture([FASTBOOT, "devices"], timeout=8.0)
+        if code < 0 or not self._parse_fastboot_devices(out):
+            self.log(t("root_need_fastboot"), "warn")
+            self.after(0, lambda: messagebox.showwarning(
+                t("root_rec_flash_btn"), t("root_need_fastboot"), parent=self))
+            return
+        code = self._stream_process([FASTBOOT, "flash", "recovery", self._rec_path])
+        if code == 0:
+            self.log(t("root_flash_ok"), "ok")
+            self.after(0, self._ask_reboot_recovery)
+        else:
+            self.log(t("root_flash_failed"), "error")
+
+    def _ask_reboot_recovery(self) -> None:
+        if messagebox.askyesno(t("root_rec_flash_btn"), t("root_rec_reboot_ask"), parent=self):
+            self.reboot_recovery()
+
+    def reboot_recovery(self) -> None:
+        def worker() -> None:
+            code = self._stream_process([FASTBOOT, "reboot", "recovery"])
+            if code == 0:
+                self.log(t("root_reboot_ok"), "ok")
+            else:
+                self.log("Не удалось загрузиться в рекавери.", "error")
+
+        self._run_task(worker)
+
+    def open_recovery_download(self, kind: str) -> None:
+        codename = ""
+        if hasattr(self, "rec_codename_entry"):
+            codename = self.rec_codename_entry.get().strip().lower()
+        if kind == "twrp":
+            url = f"https://dl.twrp.me/{codename}/" if codename else "https://twrp.me/Devices/"
+        else:
+            url = (f"https://orangefox.download/device/{codename}"
+                   if codename else "https://orangefox.download/")
+        self._log_ts(f"Открываю страницу загрузки: {url}", "info")
+        webbrowser.open(url)
+
+    def choose_boot_img(self) -> None:
+        path = filedialog.askopenfilename(
+            title=t("root_magisk_pick"),
+            filetypes=[("Boot image", "*.img"), ("Все файлы", "*.*")],
+        )
+        if path:
+            self._boot_path = path
+            self._set_entry_text(self.magisk_entry, os.path.basename(path))
+
+    def install_magisk(self) -> None:
+        if not self._boot_path or not os.path.isfile(self._boot_path):
+            messagebox.showwarning(t("root_magisk_install"), t("root_need_file"), parent=self)
+            return
+        self._run_task(self._install_magisk_worker)
+
+    def _install_magisk_worker(self) -> None:
+        self._log_ts("=== Установка Magisk ===", "section")
+        code, out = self._capture([ADB, "devices"], timeout=8.0)
+        if code < 0 or not self._parse_adb_devices(out):
+            self.log(t("root_need_adb"), "warn")
+            self.after(0, lambda: messagebox.showwarning(
+                t("root_magisk_install"), t("root_need_adb"), parent=self))
+            return
+        code, out = self._capture([ADB, "shell", "which", "magisk"], timeout=10.0)
+        has_magisk = code == 0 and "magisk" in (out or "").lower()
+        remote = "/sdcard/Download/boot_for_magisk.img"
+        self.log(f"Копирую образ на телефон: {remote}", "info")
+        code = self._stream_process([ADB, "push", self._boot_path, remote])
+        if code != 0:
+            self.log("Не удалось скопировать boot.img на телефон.", "error")
+            return
+        if has_magisk:
+            self.log("Обнаружен Magisk CLI — пробую автоматический патч...", "info")
+            patch_code = self._stream_process(
+                [ADB, "shell", "su", "-c", f"magisk --install {remote}"])
+            if patch_code == 0:
+                self.log(t("root_magisk_patched"), "ok")
+                return
+            self.log("Автоматический патч не удался, показываю инструкцию.", "warn")
+        self.log(t("root_magisk_pushed", path=remote), "ok")
+        self.after(0, lambda: messagebox.showinfo(
+            t("root_magisk_install"),
+            t("root_magisk_instruction", path=remote), parent=self))
+
+    def remove_root(self) -> None:
+        if not messagebox.askyesno(
+                t("root_remove_title"), t("root_remove_confirm"), parent=self):
+            return
+        self._run_task(self._remove_root_worker)
+
+    def _remove_root_worker(self) -> None:
+        self._log_ts("=== Удаление рута ===", "section")
+        code, out = self._capture([ADB, "devices"], timeout=8.0)
+        if code < 0 or not self._parse_adb_devices(out):
+            self.log(t("root_need_adb"), "warn")
+            self.after(0, lambda: messagebox.showwarning(
+                t("root_remove_title"), t("root_need_adb"), parent=self))
+            return
+        code = self._stream_process([ADB, "shell", "su", "-c", "magisk --uninstall"])
+        if code != 0:
+            code = self._stream_process([ADB, "shell", "magisk", "--uninstall"])
+        if code == 0:
+            self.log(t("root_remove_done"), "ok")
+            self.after(0, lambda: messagebox.showinfo(
+                t("root_remove_title"), t("root_remove_done"), parent=self))
+        else:
+            self.log(t("root_remove_failed"), "error")
+            self.after(0, lambda: messagebox.showwarning(
+                t("root_remove_title"), t("root_remove_failed"), parent=self))
+
+    def nandroid_backup(self) -> None:
+        self._log_ts("=== Nandroid бэкап (TWRP) ===", "section")
+        self.log(t("root_nandroid_info"), "info")
+        if not messagebox.askyesno(
+                t("root_nandroid_title"), t("root_nandroid_ask"), parent=self):
+            return
+
+        def worker() -> None:
+            code = self._stream_process([ADB, "reboot", "recovery"])
+            if code == 0:
+                self.log(t("root_nandroid_ready"), "ok")
+            else:
+                self.log("Не удалось перезагрузиться в рекавери. Загрузитесь вручную.", "error")
+
+        self._run_task(worker)
 
     # ------------------------------ Оживление ------------------------------
     def _build_revive_page(self) -> ctk.CTkScrollableFrame:
