@@ -381,6 +381,9 @@ FIRMWARE_DOWNLOAD_DIR = os.path.join(
 # Быстрый бэкап: Backups\{Модель}_{Дата} в профиле пользователя.
 BACKUP_ROOT = os.path.join(os.path.expanduser("~"), "Backups")
 
+# Отчёты о состоянии устройства: Reports/ рядом с программой.
+REPORTS_DIR = os.path.join(application_dir(), "Reports")
+
 # Локальные данные программы: кэш каталога и scrcpy.
 LOCAL_DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA") or application_dir(), APP_NAME
@@ -5927,7 +5930,20 @@ class KitagawaUtilitsApp(ctk.CTk):
             wraplength=780,
             justify="left",
         )
-        self.hw_status.grid(row=1, column=0, sticky="w", padx=18, pady=(0, 16))
+        self.hw_status.grid(row=1, column=0, sticky="w", padx=18, pady=(0, 8))
+
+        self.export_button = ctk.CTkButton(
+            scan_card,
+            text=f"📄 {t('report_export_btn')}",
+            height=42,
+            corner_radius=10,
+            fg_color=COLOR_CARD_HOVER,
+            hover_color="#2A2D35",
+            font=ui_font(size=13, weight="bold"),
+            command=self.export_report,
+        )
+        self.export_button.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 16))
+        self._action_widgets.append(self.export_button)
 
         self._build_bootloader_card(page, 3)
 
@@ -6487,6 +6503,258 @@ class KitagawaUtilitsApp(ctk.CTk):
         ctk.CTkFrame(security_card, fg_color="transparent", height=8).grid(row=5, column=0)
 
         self._set_hw_status(t("hw_done"), COLOR_OK)
+
+    # ------------------------------------------------------------------
+    # Экспорт отчёта о состоянии устройства
+    # ------------------------------------------------------------------
+    def export_report(self) -> None:
+        self._run_task(self._export_report_worker)
+
+    def _export_report_worker(self) -> None:
+        self._log_ts("=== Экспорт отчёта о состоянии устройства ===", "section")
+        os.makedirs(REPORTS_DIR, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        base = os.path.join(REPORTS_DIR, f"KitagawaUtilits_report_{stamp}")
+        try:
+            data = self._collect_report_data()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Не удалось собрать данные: {exc}", "error")
+            return
+        try:
+            self._write_report_txt(base + ".txt", data)
+            self.log(f"Отчёт TXT сохранён: {base}.txt", "ok")
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Ошибка записи TXT: {exc}", "error")
+        if self._write_report_pdf(base + ".pdf", data):
+            self.log(f"Отчёт PDF сохранён: {base}.pdf", "ok")
+        else:
+            self.log(t("report_pdf_unavailable"), "warn")
+        self.after(0, lambda: messagebox.showinfo(
+            t("report_export_btn"), t("report_saved", path=REPORTS_DIR), parent=self))
+
+    def _collect_report_data(self) -> dict:
+        def prop(name: str) -> str:
+            code, out = self._capture([ADB, "shell", "getprop", name], timeout=8.0)
+            return out.strip() if code == 0 else ""
+
+        model = prop("ro.product.model") or t("report_unknown")
+        serial = prop("ro.serialno") or t("report_unknown")
+        android = prop("ro.build.version.release") or t("report_unknown")
+        security = prop("ro.build.version.security_patch") or t("report_unknown")
+
+        _code, bat_out = self._capture([ADB, "shell", "dumpsys", "battery"], timeout=12.0)
+        battery = self._parse_battery(bat_out) if bat_out else {}
+
+        _c, fb = self._capture([FASTBOOT, "getvar", "unlocked"], timeout=8.0)
+        unlocked = self._parse_unlocked(fb)
+        if unlocked is True:
+            bootloader = t("bootloader_unlocked")
+        elif unlocked is False:
+            bootloader = t("bootloader_locked")
+        else:
+            bootloader = t("bootloader_unknown")
+
+        _c2, pkgs = self._capture([ADB, "shell", "pm", "list", "packages"], timeout=25.0)
+        apps = sorted(
+            line.split(":", 1)[1].strip()
+            for line in (pkgs or "").splitlines()
+            if line.strip().startswith("package:")
+        )
+
+        return {
+            "model": model,
+            "serial": serial,
+            "imei": self._read_imei() or t("report_unavailable"),
+            "wifi_mac": self._read_mac("wlan0") or t("report_unavailable"),
+            "bt_mac": self._read_bt_mac() or t("report_unavailable"),
+            "android": android,
+            "security": security,
+            "battery_level": battery.get("level"),
+            "battery_temp": battery.get("temperature"),
+            "capacity": battery.get("full_capacity"),
+            "cycles": battery.get("cycles"),
+            "bootloader": bootloader,
+            "apps": apps,
+            "date": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+
+    @staticmethod
+    def _val(value) -> str:
+        return str(value) if value not in (None, "") else "—"
+
+    def _report_rows(self, data: dict) -> list[str]:
+        return [
+            f"{t('report_model')}: {self._val(data['model'])}",
+            f"{t('report_serial')}: {self._val(data['serial'])}",
+            f"{t('report_imei')}: {self._val(data['imei'])}",
+            f"{t('report_wifi_mac')}: {self._val(data['wifi_mac'])}",
+            f"{t('report_bt_mac')}: {self._val(data['bt_mac'])}",
+            f"{t('report_android')}: {self._val(data['android'])}",
+            f"{t('report_security')}: {self._val(data['security'])}",
+            f"{t('report_battery')}: {self._val(data['battery_level'])}%",
+            f"{t('report_temp')}: {self._val(data['battery_temp'])} °C",
+            f"{t('report_capacity')}: {self._val(data['capacity'])}",
+            f"{t('report_cycles')}: {self._val(data['cycles'])}",
+            f"{t('report_bootloader')}: {self._val(data['bootloader'])}",
+            f"{t('report_apps_count')}: {len(data['apps'])}",
+        ]
+
+    def _write_report_txt(self, path: str, data: dict) -> None:
+        lines = [f"{APP_NAME} — {t('report_title')}",
+                 f"{t('report_date')}: {data['date']}", ""]
+        lines.extend(self._report_rows(data))
+        lines.append("")
+        lines.append(f"{t('report_apps_list')}:")
+        lines.extend(f"  - {pkg}" for pkg in data["apps"])
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines))
+
+    @staticmethod
+    def _find_report_font() -> str | None:
+        for candidate in (
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+        ):
+            if os.path.isfile(candidate):
+                return candidate
+        return None
+
+    def _write_report_pdf(self, path: str, data: dict) -> bool:
+        if self._write_report_pdf_reportlab(path, data):
+            return True
+        return self._write_report_pdf_fpdf(path, data)
+
+    def _write_report_pdf_reportlab(self, path: str, data: dict) -> bool:
+        try:
+            from reportlab.lib.pagesizes import A4
+            from reportlab.pdfbase import pdfmetrics
+            from reportlab.pdfbase.ttfonts import TTFont
+            from reportlab.pdfgen import canvas
+        except Exception:  # noqa: BLE001
+            return False
+        font = "Helvetica"
+        font_path = self._find_report_font()
+        if font_path:
+            try:
+                pdfmetrics.registerFont(TTFont("ReportFont", font_path))
+                font = "ReportFont"
+            except Exception:  # noqa: BLE001
+                font = "Helvetica"
+        try:
+            pdf = canvas.Canvas(path, pagesize=A4)
+            _width, height = A4
+            y = height - 50
+            pdf.setFillColorRGB(0.79, 0.29, 0.29)
+            pdf.setFont(font, 18)
+            pdf.drawString(50, y, APP_NAME)
+            y -= 22
+            pdf.setFillColorRGB(0.1, 0.1, 0.1)
+            pdf.setFont(font, 12)
+            pdf.drawString(50, y, t("report_title"))
+            y -= 16
+            pdf.setFont(font, 9)
+            pdf.drawString(50, y, f"{t('report_date')}: {data['date']}")
+            y -= 24
+            pdf.setFont(font, 10)
+            for row in self._report_rows(data):
+                if y < 60:
+                    pdf.showPage()
+                    pdf.setFont(font, 10)
+                    y = height - 50
+                pdf.drawString(50, y, row)
+                y -= 15
+            y -= 10
+            pdf.setFont(font, 9)
+            for pkg in data["apps"]:
+                if y < 60:
+                    pdf.showPage()
+                    pdf.setFont(font, 9)
+                    y = height - 50
+                pdf.drawString(60, y, f"- {pkg}")
+                y -= 13
+            pdf.save()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Ошибка PDF (reportlab): {exc}", "warn")
+            return False
+
+    def _write_report_pdf_fpdf(self, path: str, data: dict) -> bool:
+        try:
+            from fpdf import FPDF
+        except Exception:  # noqa: BLE001
+            return False
+        try:
+            pdf = FPDF()
+            pdf.set_auto_page_break(auto=True, margin=15)
+            pdf.add_page()
+            font_path = self._find_report_font()
+            used_unicode = False
+            if font_path:
+                try:
+                    pdf.add_font("ReportFont", "", font_path)
+                    pdf.set_font("ReportFont", size=12)
+                    used_unicode = True
+                except Exception:  # noqa: BLE001
+                    used_unicode = False
+            if not used_unicode:
+                pdf.set_font("Helvetica", size=12)
+            pdf.set_font_size(18)
+            pdf.cell(0, 10, APP_NAME, ln=1)
+            pdf.set_font_size(12)
+            pdf.cell(0, 8, t("report_title"), ln=1)
+            pdf.set_font_size(9)
+            pdf.cell(0, 6, f"{t('report_date')}: {data['date']}", ln=1)
+            pdf.ln(4)
+            pdf.set_font_size(10)
+            for row in self._report_rows(data):
+                pdf.multi_cell(0, 6, row)
+            pdf.ln(4)
+            pdf.set_font_size(9)
+            for pkg in data["apps"]:
+                pdf.multi_cell(0, 5, f"- {pkg}")
+            pdf.output(path)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Ошибка PDF (fpdf): {exc}", "warn")
+            return False
+
+    def _read_imei(self) -> str:
+        code, out = self._capture(
+            [ADB, "shell", "service", "call", "iphonesubinfo", "1"], timeout=10.0)
+        if code != 0 or not out:
+            return ""
+        words: list[str] = []
+        for line in out.splitlines():
+            match = re.match(r"\s*0x[0-9a-fA-F]+:\s*(.*)", line)
+            if match:
+                words.extend(re.findall(r"[0-9a-fA-F]{8}", match.group(1)))
+        if not words:
+            return ""
+        raw = b"".join(bytes.fromhex(word)[::-1] for word in words)
+        text = raw.decode("utf-16-le", "ignore")
+        digits = re.sub(r"\D", "", text)
+        return digits if len(digits) >= 5 else ""
+
+    def _read_mac(self, iface: str) -> str:
+        code, out = self._capture(
+            [ADB, "shell", "cat", f"/sys/class/net/{iface}/address"], timeout=8.0)
+        value = (out or "").strip().lower()
+        if code == 0 and re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", value):
+            return value
+        return ""
+
+    def _read_bt_mac(self) -> str:
+        code, out = self._capture(
+            [ADB, "shell", "settings", "get", "secure", "bluetooth_address"],
+            timeout=8.0)
+        value = (out or "").strip().lower()
+        if code == 0 and re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", value):
+            return value
+        return ""
 
     # ------------------------------ Инструкция ------------------------------
     def _build_guide_page(self) -> ctk.CTkScrollableFrame:
