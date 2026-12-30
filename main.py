@@ -2017,6 +2017,9 @@ class KitagawaUtilitsApp(ctk.CTk):
         self._dnd_source: str | None = None
         self._console_history: list[str] = []
         self._console_hist_index = 0
+        self._wizard = None
+        self._wizard_step = 0
+        self._wizard_built: dict[int, bool] = {}
         self._log_collapsed = False
 
         # Данные для вкладки очистки.
@@ -2303,6 +2306,20 @@ class KitagawaUtilitsApp(ctk.CTk):
         )
         self.connection_badge.pack(fill="x", padx=14, pady=(0, 12))
 
+        self.wizard_button = ctk.CTkButton(
+            scroll,
+            text=f"🧭 {t('wiz_button')}",
+            anchor="w",
+            height=42,
+            corner_radius=10,
+            fg_color=COLOR_ACCENT,
+            hover_color=COLOR_ACCENT_HOVER,
+            text_color=COLOR_TEXT,
+            font=ui_font(size=12, weight="bold"),
+            command=self.open_first_flash_wizard,
+        )
+        self.wizard_button.pack(fill="x", padx=14, pady=(0, 12))
+
         nav_items = [
             ("catalog", t("nav_catalog")),
             ("manual", t("nav_manual")),
@@ -2442,6 +2459,234 @@ class KitagawaUtilitsApp(ctk.CTk):
         )
         page.grid_columnconfigure(0, weight=1)
         return page
+
+    # ------------------------------ Проводник первой прошивки ------------------------------
+    def _wizard_state_path(self) -> str:
+        return os.path.join(LOCAL_DATA_DIR, "wizard.json")
+
+    def _load_wizard_step(self) -> int:
+        try:
+            with open(self._wizard_state_path(), "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            return max(0, int(data.get("step", 0)))
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def _save_wizard_step(self, step: int) -> None:
+        try:
+            os.makedirs(LOCAL_DATA_DIR, exist_ok=True)
+            with open(self._wizard_state_path(), "w", encoding="utf-8") as handle:
+                json.dump({"step": step}, handle, ensure_ascii=False)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def open_first_flash_wizard(self) -> None:
+        win = ctk.CTkToplevel(self)
+        win.title(t("wiz_title"))
+        win.geometry("760x600")
+        win.configure(fg_color=COLOR_BG)
+        win.transient(self)
+        try:
+            win.grab_set()
+        except Exception:  # noqa: BLE001
+            pass
+        self._wizard = win
+        self._wizard_step = min(self._load_wizard_step(), 4)
+        self._wizard_built = {i: i < self._wizard_step for i in range(5)}
+        self._build_wizard_step()
+
+    def _build_wizard_step(self) -> None:
+        win = self._wizard
+        if win is None:
+            return
+        for child in win.winfo_children():
+            child.destroy()
+        win.grid_columnconfigure(0, weight=1)
+        win.grid_rowconfigure(1, weight=1)
+
+        step = self._wizard_step
+
+        header = ctk.CTkFrame(win, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 4))
+        ctk.CTkLabel(header, text=t("wiz_title"), font=ui_font(size=18, weight="bold"),
+                     text_color=COLOR_TEXT).pack(anchor="w")
+        ctk.CTkLabel(header, text=t("wiz_progress", current=step + 1, total=5),
+                     font=ui_font(size=12), text_color=COLOR_ACCENT).pack(anchor="w")
+        progress = ctk.CTkProgressBar(header, height=8, corner_radius=4,
+                                      progress_color=COLOR_ACCENT, fg_color="#2A2D35")
+        progress.pack(fill="x", pady=(6, 0))
+        progress.set((step + 1) / 5)
+
+        content = ctk.CTkFrame(win, fg_color=COLOR_CARD, corner_radius=12,
+                               border_width=1, border_color=COLOR_BORDER)
+        content.grid(row=1, column=0, sticky="nsew", padx=24, pady=8)
+        content.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(content, text=t(f"wiz_step{step + 1}_title"),
+                     font=ui_font(size=16, weight="bold"), text_color=COLOR_TEXT,
+                     wraplength=620, justify="left").pack(anchor="w", padx=20, pady=(18, 6))
+        ctk.CTkLabel(content, text=t(f"wiz_step{step + 1}_text"),
+                     font=ui_font(size=12), text_color="#B9C0CC",
+                     wraplength=620, justify="left").pack(anchor="w", padx=20)
+
+        actions = ctk.CTkFrame(content, fg_color="transparent")
+        actions.pack(anchor="w", padx=20, pady=(14, 6))
+
+        if step in (0, 1):
+            ctk.CTkButton(actions, text=t("wiz_check_connection"), height=38,
+                          corner_radius=10, fg_color=COLOR_ACCENT,
+                          hover_color=COLOR_ACCENT_HOVER,
+                          font=ui_font(size=12, weight="bold"),
+                          command=self._wizard_check_connection).pack(side="left")
+        elif step == 2:
+            ctk.CTkButton(actions, text=t("wiz_check_bootloader"), height=38,
+                          corner_radius=10, fg_color=COLOR_ACCENT,
+                          hover_color=COLOR_ACCENT_HOVER,
+                          font=ui_font(size=12, weight="bold"),
+                          command=self._wizard_check_bootloader).pack(side="left", padx=(0, 10))
+            ctk.CTkButton(actions, text=t("wiz_skip"), height=38, corner_radius=10,
+                          fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+                          font=ui_font(size=12), command=self._wizard_mark_done).pack(side="left")
+        elif step == 3:
+            ctk.CTkButton(actions, text=t("wiz_open_catalog"), height=38,
+                          corner_radius=10, fg_color=COLOR_ACCENT,
+                          hover_color=COLOR_ACCENT_HOVER,
+                          font=ui_font(size=12, weight="bold"),
+                          command=self._wizard_open_catalog).pack(side="left", padx=(0, 10))
+            ctk.CTkButton(actions, text=t("wiz_check_downloads"), height=38,
+                          corner_radius=10, fg_color=COLOR_CARD_HOVER,
+                          hover_color="#2A2D35", font=ui_font(size=12),
+                          command=self._wizard_check_downloads).pack(side="left")
+        elif step == 4:
+            ctk.CTkButton(actions, text=t("wiz_go_install"), height=38, corner_radius=10,
+                          fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+                          font=ui_font(size=12, weight="bold"),
+                          command=self._wizard_go_install).pack(side="left")
+
+        self._wizard_status = ctk.CTkLabel(content, text="", font=ui_font(size=12),
+                                           text_color=COLOR_MUTED, wraplength=620,
+                                           justify="left", anchor="w")
+        self._wizard_status.pack(anchor="w", padx=20, pady=(10, 16))
+
+        nav = ctk.CTkFrame(win, fg_color="transparent")
+        nav.grid(row=2, column=0, sticky="ew", padx=24, pady=(4, 18))
+        ctk.CTkButton(nav, text=t("wiz_back"), width=140, height=40, corner_radius=10,
+                      fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+                      font=ui_font(size=13), command=self._wizard_back,
+                      state="normal" if step > 0 else "disabled").pack(side="left")
+        self._wizard_next_btn = ctk.CTkButton(
+            nav, text=t("wiz_next"), width=160, height=40, corner_radius=10,
+            fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=13, weight="bold"), command=self._wizard_next,
+            state="normal" if self._wizard_built.get(step) else "disabled")
+        self._wizard_next_btn.pack(side="right")
+        ctk.CTkButton(nav, text=t("wiz_close"), width=120, height=40, corner_radius=10,
+                      fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+                      font=ui_font(size=13), command=self._wizard_close).pack(
+            side="right", padx=(0, 10))
+
+    def _wizard_set_status(self, text: str, color: str) -> None:
+        if getattr(self, "_wizard_status", None) is not None:
+            try:
+                self._wizard_status.configure(text=text, text_color=color)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _wizard_mark_done(self) -> None:
+        self._wizard_built[self._wizard_step] = True
+        try:
+            self._wizard_next_btn.configure(state="normal")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _wizard_next(self) -> None:
+        if self._wizard_step >= 4:
+            self._wizard_close()
+            return
+        self._wizard_step += 1
+        self._save_wizard_step(self._wizard_step)
+        self._build_wizard_step()
+
+    def _wizard_back(self) -> None:
+        if self._wizard_step > 0:
+            self._wizard_step -= 1
+            self._save_wizard_step(self._wizard_step)
+            self._build_wizard_step()
+
+    def _wizard_close(self) -> None:
+        self._save_wizard_step(self._wizard_step)
+        if self._wizard is not None:
+            try:
+                self._wizard.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        self._wizard = None
+
+    def _wizard_check_connection(self) -> None:
+        self._wizard_set_status(t("wiz_checking"), COLOR_MUTED)
+
+        def worker() -> None:
+            code, out = self._capture([ADB, "devices"], timeout=8.0)
+            count = len(self._parse_adb_devices(out)) if code >= 0 else 0
+            self.after(0, lambda: self._wizard_connection_result(count))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _wizard_connection_result(self, count: int) -> None:
+        if count > 0:
+            self._wizard_set_status(t("wiz_connected"), COLOR_OK)
+            self._wizard_mark_done()
+        else:
+            self._wizard_set_status(t("wiz_not_connected"), COLOR_ERR)
+
+    def _wizard_check_bootloader(self) -> None:
+        self._wizard_set_status(t("wiz_checking"), COLOR_MUTED)
+
+        def worker() -> None:
+            _code, out = self._capture([FASTBOOT, "getvar", "unlocked"], timeout=10.0)
+            state = self._parse_unlocked(out)
+            if state is None:
+                _c2, out2 = self._capture(
+                    [ADB, "shell", "getprop", "ro.boot.verifiedbootstate"], timeout=8.0)
+                value = (out2 or "").strip().lower()
+                if value in ("green", "orange"):
+                    state = value == "orange"
+            self.after(0, lambda: self._wizard_bootloader_result(state))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _wizard_bootloader_result(self, state) -> None:
+        if state is True:
+            self._wizard_set_status(t("wiz_bl_unlocked"), COLOR_OK)
+            self._wizard_mark_done()
+        elif state is False:
+            self._wizard_set_status(t("wiz_bl_locked"), COLOR_WARN)
+        else:
+            self._wizard_set_status(t("wiz_bl_unknown"), COLOR_WARN)
+
+    def _wizard_check_downloads(self) -> None:
+        files: list[str] = []
+        if os.path.isdir(FIRMWARE_DOWNLOAD_DIR):
+            try:
+                files = [
+                    name for name in os.listdir(FIRMWARE_DOWNLOAD_DIR)
+                    if name.lower().endswith((".zip", ".tgz", ".tar.md5", ".ozip", ".img"))
+                ]
+            except OSError:
+                files = []
+        if files:
+            self._wizard_set_status(t("wiz_download_found", name=files[0]), COLOR_OK)
+            self._wizard_mark_done()
+        else:
+            self._wizard_set_status(t("wiz_download_none"), COLOR_WARN)
+
+    def _wizard_open_catalog(self) -> None:
+        self._wizard_close()
+        self.show_page("catalog")
+
+    def _wizard_go_install(self) -> None:
+        self._wizard_close()
+        self.show_page("manual")
 
     def _build_hint(self, parent: ctk.CTkFrame, row: int, text: str,
                     pady=(0, 10)) -> None:
