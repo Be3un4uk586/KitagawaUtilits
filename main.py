@@ -451,6 +451,25 @@ REVIVE_MODES: dict[str, dict] = {
 }
 
 # ---------------------------------------------------------------------------
+# Встроенная консоль: список команд для автодополнения по Tab
+# ---------------------------------------------------------------------------
+CONSOLE_COMMANDS = [
+    "adb", "fastboot", "shell", "devices", "reboot", "reboot bootloader",
+    "reboot recovery", "shell getprop", "shell pm list packages",
+    "shell dumpsys battery", "shell screencap", "shell screenrecord",
+    "push", "pull", "install", "uninstall", "flash", "oem unlock",
+    "flashing unlock", "flashing lock", "getvar unlocked",
+]
+ADB_SUBCOMMANDS = [
+    "devices", "shell", "push", "pull", "install", "uninstall", "reboot",
+    "sideload", "logcat", "exec-out", "wait-for-device", "version",
+]
+FASTBOOT_SUBCOMMANDS = [
+    "devices", "flash", "reboot", "getvar", "oem", "flashing", "erase",
+    "boot", "format", "set_active", "version",
+]
+
+# ---------------------------------------------------------------------------
 # Локализация (5 языков)
 # ---------------------------------------------------------------------------
 LANGUAGES = [
@@ -1996,6 +2015,8 @@ class KitagawaUtilitsApp(ctk.CTk):
         self._pc_dir = os.path.expanduser("~")
         self._phone_dir = "/sdcard"
         self._dnd_source: str | None = None
+        self._console_history: list[str] = []
+        self._console_hist_index = 0
         self._log_collapsed = False
 
         # Данные для вкладки очистки.
@@ -2208,6 +2229,7 @@ class KitagawaUtilitsApp(ctk.CTk):
         self.pages["revive"] = self._build_revive_page()
         self.pages["root"] = self._build_root_page()
         self.pages["files"] = self._build_files_page()
+        self.pages["console"] = self._build_console_page()
 
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")
@@ -2290,6 +2312,7 @@ class KitagawaUtilitsApp(ctk.CTk):
             ("revive", t("nav_revive")),
             ("root", t("nav_root")),
             ("files", t("nav_files")),
+            ("console", t("nav_console")),
             ("hardware", t("nav_hardware")),
             ("guide", t("nav_guide")),
             ("support", t("nav_support")),
@@ -4854,6 +4877,254 @@ class KitagawaUtilitsApp(ctk.CTk):
                 self.log("Не удалось перезагрузиться в рекавери. Загрузитесь вручную.", "error")
 
         self._run_task(worker)
+
+    # ------------------------------ Консоль ------------------------------
+    def _build_console_page(self) -> ctk.CTkScrollableFrame:
+        page = self._make_scroll_page()
+
+        header = ctk.CTkFrame(page, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(
+            header, text=t("console_heading"),
+            font=ui_font(size=22, weight="bold"), text_color=COLOR_TEXT,
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            header, text=t("console_subtitle"),
+            font=ui_font(size=12), text_color=COLOR_MUTED,
+            wraplength=860, justify="left",
+        ).pack(anchor="w", pady=(2, 0))
+
+        self._build_hint(page, 1, t("console_hint"))
+
+        self.console_output = ctk.CTkTextbox(
+            page, height=320, fg_color="#0E0F12", border_width=1,
+            border_color=COLOR_BORDER, corner_radius=10,
+            font=ui_font(family="Consolas", size=12), text_color=COLOR_TEXT, wrap="word",
+        )
+        self.console_output.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        self._configure_console_tags()
+        self._console_append(t("console_ready"), "muted")
+
+        input_row = ctk.CTkFrame(page, fg_color="transparent")
+        input_row.grid(row=3, column=0, sticky="ew")
+        input_row.grid_columnconfigure(0, weight=1)
+
+        self.console_entry = ctk.CTkEntry(
+            input_row, height=40, corner_radius=10, fg_color=COLOR_BG,
+            border_color=COLOR_BORDER, text_color=COLOR_TEXT,
+            placeholder_text=t("console_placeholder"),
+            font=ui_font(family="Consolas", size=13),
+        )
+        self.console_entry.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        self.console_entry.bind("<Return>", lambda _e: self._run_console_command())
+        self.console_entry.bind("<Tab>", self._console_autocomplete)
+        self.console_entry.bind("<Up>", self._console_history_up)
+        self.console_entry.bind("<Down>", self._console_history_down)
+
+        run_btn = ctk.CTkButton(
+            input_row, text=t("console_run"), width=150, height=40, corner_radius=10,
+            fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=13, weight="bold"), command=self._run_console_command,
+        )
+        run_btn.grid(row=0, column=1)
+        self._action_widgets.append(run_btn)
+
+        shortcuts = ctk.CTkFrame(page, fg_color="transparent")
+        shortcuts.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        for text_key, action in (
+            ("console_shortcut_reboot", "reboot"),
+            ("console_shortcut_fastboot", "fastboot"),
+            ("console_shortcut_recovery", "recovery"),
+            ("console_shortcut_screenshot", "screenshot"),
+            ("console_shortcut_record", "record"),
+        ):
+            button = ctk.CTkButton(
+                shortcuts, text=t(text_key), height=38, corner_radius=10,
+                fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+                font=ui_font(size=12, weight="bold"),
+                command=lambda a=action: self.console_shortcut(a),
+            )
+            button.pack(side="left", padx=(0, 8))
+            self._action_widgets.append(button)
+
+        clear_btn = ctk.CTkButton(
+            page, text=t("console_clear"), width=160, height=34, corner_radius=8,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+            font=ui_font(size=12), command=self.clear_console,
+        )
+        clear_btn.grid(row=5, column=0, sticky="w", pady=(10, 0))
+        self._action_widgets.append(clear_btn)
+
+        return page
+
+    def _configure_console_tags(self) -> None:
+        if not hasattr(self, "console_output"):
+            return
+        widget = getattr(self.console_output, "_textbox", self.console_output)
+        widget.tag_config("info", foreground=COLOR_TEXT)
+        widget.tag_config("muted", foreground=COLOR_MUTED)
+        widget.tag_config("cmd", foreground="#D98A8A")
+        widget.tag_config("ok", foreground="#8FD3B6")
+        widget.tag_config("error", foreground="#D98A8A")
+        widget.tag_config("warn", foreground="#C99A5B")
+
+    def _console_append(self, text: str, tag: str = "info") -> None:
+        if not hasattr(self, "console_output"):
+            return
+        widget = getattr(self.console_output, "_textbox", self.console_output)
+        widget.configure(state="normal")
+        widget.insert("end", text + "\n", tag)
+        widget.configure(state="disabled")
+        widget.see("end")
+
+    def _console_print(self, text: str, tag: str = "info") -> None:
+        self.after(0, lambda: self._console_append(text, tag))
+
+    def clear_console(self) -> None:
+        if not hasattr(self, "console_output"):
+            return
+        widget = getattr(self.console_output, "_textbox", self.console_output)
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.configure(state="disabled")
+
+    @staticmethod
+    def _classify_console_line(line: str) -> str:
+        low = line.lower()
+        if any(k in low for k in ("error", "failed", "cannot", "denied",
+                                  "not found", "exception")):
+            return "error"
+        if any(k in low for k in ("warning", "warn", "deprecated")):
+            return "warn"
+        if any(k in low for k in ("okay", "finished", "success", "done")):
+            return "ok"
+        return "info"
+
+    def _run_console_command(self) -> None:
+        text = self.console_entry.get().strip()
+        if not text:
+            return
+        self._console_history.append(text)
+        self._console_hist_index = len(self._console_history)
+        self.console_entry.delete(0, "end")
+        args = self._console_args(text)
+        self._run_task(lambda: self._console_worker(args))
+
+    @staticmethod
+    def _console_args(text: str) -> list[str]:
+        parts = text.split()
+        base = parts[0].lower() if parts else ""
+        if base == "adb":
+            return [ADB] + parts[1:]
+        if base == "fastboot":
+            return [FASTBOOT] + parts[1:]
+        if base == "shell":
+            return [ADB, "shell"] + parts[1:]
+        return [ADB, "shell"] + parts
+
+    def _console_worker(self, args: list[str]) -> None:
+        self._console_print("$ " + " ".join(args), "cmd")
+        try:
+            process = subprocess.Popen(
+                args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                errors="replace", bufsize=1, creationflags=popen_flags(), cwd=TOOLS_DIR,
+            )
+        except OSError as exc:
+            self._console_print(f"Ошибка запуска: {exc}", "error")
+            return
+        assert process.stdout is not None
+        for line in process.stdout:
+            stripped = line.rstrip()
+            if stripped:
+                self._console_print(stripped, self._classify_console_line(stripped))
+        code = process.wait()
+        self._console_print(f"→ {code}", "ok" if code == 0 else "error")
+
+    def console_shortcut(self, action: str) -> None:
+        if action == "reboot":
+            self._run_task(lambda: self._console_worker([ADB, "reboot"]))
+        elif action == "fastboot":
+            self._run_task(lambda: self._console_worker([ADB, "reboot", "bootloader"]))
+        elif action == "recovery":
+            self._run_task(lambda: self._console_worker([ADB, "reboot", "recovery"]))
+        elif action == "screenshot":
+            self._run_task(self._console_screenshot_worker)
+        elif action == "record":
+            self._run_task(lambda: self._console_worker(
+                [ADB, "shell", "screenrecord", "/sdcard/record.mp4"]))
+
+    def _console_screenshot_worker(self) -> None:
+        self._console_print("$ adb exec-out screencap -p", "cmd")
+        folder = os.path.join(os.path.expanduser("~"), "Pictures")
+        if not os.path.isdir(folder):
+            folder = os.path.expanduser("~")
+        target = os.path.join(
+            folder, f"screenshot_{time.strftime('%Y%m%d_%H%M%S')}.png")
+        try:
+            with open(target, "wb") as output:
+                result = subprocess.run(
+                    [ADB, "exec-out", "screencap", "-p"], stdout=output,
+                    stderr=subprocess.PIPE, creationflags=popen_flags(), cwd=TOOLS_DIR)
+        except OSError as exc:
+            self._console_print(f"Ошибка: {exc}", "error")
+            return
+        if result.returncode == 0 and os.path.getsize(target) > 0:
+            self._console_print(t("console_screenshot_saved", path=target), "ok")
+        else:
+            self._console_print(t("console_screenshot_failed"), "error")
+
+    def _console_autocomplete(self, _event=None):
+        text = self.console_entry.get()
+        suggestions = self._console_completions(text)
+        if len(suggestions) == 1:
+            parts = text.split()
+            if len(parts) <= 1:
+                self.console_entry.delete(0, "end")
+                self.console_entry.insert(0, suggestions[0])
+            else:
+                parts[-1] = suggestions[0]
+                self.console_entry.delete(0, "end")
+                self.console_entry.insert(0, " ".join(parts))
+        elif suggestions:
+            self._console_append(
+                t("console_suggestions") + " " + ", ".join(suggestions[:12]), "muted")
+        return "break"
+
+    @staticmethod
+    def _console_completions(prefix: str) -> list[str]:
+        parts = prefix.split()
+        if not parts:
+            return list(CONSOLE_COMMANDS)
+        if len(parts) == 1:
+            return [cmd for cmd in CONSOLE_COMMANDS if cmd.startswith(parts[0].lower())]
+        base = parts[0].lower()
+        last = parts[-1]
+        if base == "adb":
+            table = ADB_SUBCOMMANDS
+        elif base == "fastboot":
+            table = FASTBOOT_SUBCOMMANDS
+        else:
+            table = []
+        return [sub for sub in table if sub.startswith(last)]
+
+    def _console_history_up(self, _event=None):
+        if not self._console_history:
+            return "break"
+        self._console_hist_index = max(0, self._console_hist_index - 1)
+        self.console_entry.delete(0, "end")
+        self.console_entry.insert(0, self._console_history[self._console_hist_index])
+        return "break"
+
+    def _console_history_down(self, _event=None):
+        if not self._console_history:
+            return "break"
+        self._console_hist_index = min(len(self._console_history),
+                                       self._console_hist_index + 1)
+        self.console_entry.delete(0, "end")
+        if self._console_hist_index < len(self._console_history):
+            self.console_entry.insert(0, self._console_history[self._console_hist_index])
+        return "break"
 
     # ------------------------------ Файлы (ADB) ------------------------------
     def _build_files_page(self) -> ctk.CTkScrollableFrame:
