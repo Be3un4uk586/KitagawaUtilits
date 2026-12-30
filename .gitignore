@@ -47,3 +47,6 @@ _render.py
 _make_qr.py
 _cleanup.py
 Текст_*.txt
+ 
+dist_nuitka/ 
+KitagawaUtilits.zip 
