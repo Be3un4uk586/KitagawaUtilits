@@ -398,6 +398,56 @@ REMOTE_CATALOG_URL = (
 SCRCPY_RELEASE_API = "https://api.github.com/repos/Genymobile/scrcpy/releases/latest"
 
 # ---------------------------------------------------------------------------
+# Вкладка «Оживление»: аварийные режимы EDL / Download Mode / MTK Preloader
+# ---------------------------------------------------------------------------
+# Скачанные драйверы хранятся в локальной папке данных программы.
+DRIVERS_DIR = os.path.join(LOCAL_DATA_DIR, "drivers")
+
+# Описание аварийных режимов: как определить устройство по VID/PID, какой
+# драйвер нужен и какая утилита используется для прошивки.
+REVIVE_MODES: dict[str, dict] = {
+    "edl": {
+        "icon": "🔴",
+        "title_key": "revive_mode_edl_title",
+        "desc_key": "revive_mode_edl_desc",
+        "vids": ["05c6"],
+        "pids": ["9008", "9006", "900e"],
+        "driver_name": "Qualcomm HS-USB QDLoader 9008",
+        "driver_dir": "qcom_edl",
+        "driver_url": "https://gsmusbdriver.com/qualcomm-hs-usb-qdloader-9008-driver",
+        "utility": "QFIL",
+        "utility_exes": ["qfil.exe", "qualcomm_flash_image_loader.exe"],
+        "utility_url": "https://qfiltool.com/",
+    },
+    "download": {
+        "icon": "🟢",
+        "title_key": "revive_mode_download_title",
+        "desc_key": "revive_mode_download_desc",
+        "vids": ["04e8"],
+        "pids": ["685d", "685e", "6860"],
+        "driver_name": "Samsung USB Driver",
+        "driver_dir": "samsung",
+        "driver_url": "https://developer.samsung.com/android-usb-driver",
+        "utility": "Odin",
+        "utility_exes": ["odin3.exe", "odin.exe"],
+        "utility_url": "https://odindownload.com/",
+    },
+    "mtk": {
+        "icon": "🟡",
+        "title_key": "revive_mode_mtk_title",
+        "desc_key": "revive_mode_mtk_desc",
+        "vids": ["0e8d"],
+        "pids": ["0003", "2000", "2001", "2008"],
+        "driver_name": "MediaTek USB VCOM Driver",
+        "driver_dir": "mtk",
+        "driver_url": "https://spflashtool.com/download/mtk-usb-vcom-driver/",
+        "utility": "SP Flash Tool",
+        "utility_exes": ["flash_tool.exe", "spflashtool.exe"],
+        "utility_url": "https://spflashtool.com/",
+    },
+}
+
+# ---------------------------------------------------------------------------
 # Локализация (5 языков)
 # ---------------------------------------------------------------------------
 LANGUAGES = [
@@ -2109,6 +2159,7 @@ class KitagawaUtilitsApp(ctk.CTk):
         self.pages["hardware"] = self._build_hardware_page()
         self.pages["guide"] = self._build_guide_page()
         self.pages["support"] = self._build_support_page()
+        self.pages["revive"] = self._build_revive_page()
 
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")
@@ -2188,6 +2239,7 @@ class KitagawaUtilitsApp(ctk.CTk):
             ("cleanup", t("nav_cleanup")),
             ("tools", t("nav_tools")),
             ("manage", t("nav_manage")),
+            ("revive", t("nav_revive")),
             ("hardware", t("nav_hardware")),
             ("guide", t("nav_guide")),
             ("support", t("nav_support")),
@@ -4318,6 +4370,368 @@ class KitagawaUtilitsApp(ctk.CTk):
                 "скачайте прошивку заново. Не устанавливайте такой файл!",
                 parent=self,
             )
+
+    # ------------------------------ Оживление ------------------------------
+    def _build_revive_page(self) -> ctk.CTkScrollableFrame:
+        page = self._make_scroll_page()
+
+        header = ctk.CTkFrame(page, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ctk.CTkLabel(
+            header,
+            text=t("revive_heading"),
+            font=ui_font(size=22, weight="bold"),
+            text_color=COLOR_TEXT,
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            header,
+            text=t("revive_subtitle"),
+            font=ui_font(size=12),
+            text_color=COLOR_MUTED,
+            wraplength=860,
+            justify="left",
+        ).pack(anchor="w", pady=(2, 0))
+
+        self._build_hint(page, 1, t("revive_hint"))
+
+        detect_card = ctk.CTkFrame(
+            page, fg_color=COLOR_CARD, corner_radius=14,
+            border_width=1, border_color=COLOR_BORDER,
+        )
+        detect_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        detect_card.grid_columnconfigure(0, weight=1)
+
+        self.revive_detect_button = ctk.CTkButton(
+            detect_card,
+            text=t("revive_detect_button"),
+            height=46,
+            corner_radius=10,
+            fg_color=COLOR_ACCENT,
+            hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=14, weight="bold"),
+            command=self.detect_revive_mode,
+        )
+        self.revive_detect_button.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 8))
+        self._action_widgets.append(self.revive_detect_button)
+
+        self.revive_status = ctk.CTkLabel(
+            detect_card,
+            text=t("revive_not_detected"),
+            font=ui_font(size=12, weight="bold"),
+            text_color=COLOR_MUTED,
+            anchor="w",
+            wraplength=800,
+            justify="left",
+        )
+        self.revive_status.grid(row=1, column=0, sticky="w", padx=18, pady=(0, 16))
+
+        self._revive_mode_labels = {}
+        row = 3
+        for mode_key, info in REVIVE_MODES.items():
+            self._build_revive_card(page, row, mode_key, info)
+            row += 1
+
+        return page
+
+    def _build_revive_card(self, page, row: int, mode_key: str, info: dict) -> None:
+        card = ctk.CTkFrame(
+            page, fg_color=COLOR_CARD, corner_radius=14,
+            border_width=1, border_color=COLOR_BORDER,
+        )
+        card.grid(row=row, column=0, sticky="ew", pady=(0, 10))
+        card.grid_columnconfigure(0, weight=1)
+
+        title_row = ctk.CTkFrame(card, fg_color="transparent")
+        title_row.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 4))
+        title_row.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            title_row,
+            text=f"{info['icon']}  {t(info['title_key'])}",
+            font=ui_font(size=15, weight="bold"),
+            text_color=COLOR_TEXT,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        mode_label = ctk.CTkLabel(
+            title_row,
+            text=t("revive_waiting"),
+            font=ui_font(size=11, weight="bold"),
+            text_color=COLOR_MUTED,
+        )
+        mode_label.grid(row=0, column=1, sticky="e")
+        self._revive_mode_labels[mode_key] = mode_label
+
+        ctk.CTkLabel(
+            card,
+            text=t(info["desc_key"]),
+            font=ui_font(size=11),
+            text_color="#B9C0CC",
+            wraplength=820,
+            justify="left",
+            anchor="w",
+        ).grid(row=1, column=0, sticky="w", padx=18, pady=(0, 8))
+
+        ctk.CTkLabel(
+            card,
+            text=f"{t('revive_driver_label')}: {info['driver_name']}   •   "
+                 f"{t('revive_utility_label')}: {info['utility']}",
+            font=ui_font(size=11),
+            text_color=COLOR_MUTED,
+            anchor="w",
+        ).grid(row=2, column=0, sticky="w", padx=18, pady=(0, 10))
+
+        buttons = ctk.CTkFrame(card, fg_color="transparent")
+        buttons.grid(row=3, column=0, sticky="w", padx=18, pady=(0, 16))
+
+        install_button = ctk.CTkButton(
+            buttons,
+            text=f"📥 {t('revive_install_driver')}",
+            width=240,
+            height=38,
+            corner_radius=10,
+            fg_color=COLOR_CARD_HOVER,
+            hover_color="#2A2D35",
+            font=ui_font(size=12, weight="bold"),
+            command=lambda key=mode_key: self.install_revive_driver(key),
+        )
+        install_button.pack(side="left", padx=(0, 10))
+        self._action_widgets.append(install_button)
+
+        utility_button = ctk.CTkButton(
+            buttons,
+            text=f"🚀 {t('revive_open_utility')}",
+            width=240,
+            height=38,
+            corner_radius=10,
+            fg_color=COLOR_ACCENT,
+            hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=12, weight="bold"),
+            command=lambda key=mode_key: self.open_revive_utility(key),
+        )
+        utility_button.pack(side="left")
+        self._action_widgets.append(utility_button)
+
+    def _log_ts(self, message: str, tag: str = "info") -> None:
+        """Логирует сообщение с таймстампом вида [ЧЧ:ММ:СС]."""
+        self.log(f"[{time.strftime('%H:%M:%S')}] {message}", tag)
+
+    def detect_revive_mode(self) -> None:
+        if hasattr(self, "revive_status"):
+            self.revive_status.configure(text=t("revive_detecting"), text_color=COLOR_MUTED)
+        for label in getattr(self, "_revive_mode_labels", {}).values():
+            label.configure(text=t("revive_waiting"), text_color=COLOR_MUTED)
+        self._run_task(self._detect_revive_worker)
+
+    def _detect_revive_worker(self) -> None:
+        self._log_ts("=== Поиск устройства в аварийных режимах ===", "section")
+        devices = self._list_usb_devices()
+        if not devices:
+            self.log("USB-устройства не найдены. Проверьте кабель и порт.", "warn")
+        matched = None
+        for mode_key, info in REVIVE_MODES.items():
+            for device in devices:
+                vid = (device.get("vid") or "").lower()
+                pid = (device.get("pid") or "").lower()
+                if vid in info["vids"] and (not info["pids"] or pid in info["pids"]):
+                    matched = mode_key
+                    self.log(
+                        f"Обнаружен режим {t(info['title_key'])}: {device.get('name')} "
+                        f"(VID {vid} PID {pid})", "ok")
+                    self.after(
+                        0,
+                        lambda k=mode_key: self._revive_mode_labels[k].configure(
+                            text=t("revive_detected_short"), text_color=COLOR_OK),
+                    )
+                    break
+            if matched:
+                break
+        if matched:
+            mode_title = t(REVIVE_MODES[matched]["title_key"])
+            self.after(0, lambda: self.revive_status.configure(
+                text=t("revive_detected", mode=mode_title), text_color=COLOR_OK))
+        else:
+            self.after(0, lambda: self.revive_status.configure(
+                text=t("revive_not_detected"), text_color=COLOR_WARN))
+
+    @staticmethod
+    def _ps_path() -> str:
+        system_root = os.environ.get("SystemRoot", r"C:\Windows")
+        candidate = os.path.join(
+            system_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"
+        )
+        return candidate if os.path.isfile(candidate) else "powershell"
+
+    def _list_usb_devices(self) -> list[dict]:
+        """Список USB-устройств с VID/PID (Windows — PowerShell, иначе lsusb)."""
+        if os.name == "nt":
+            return self._list_usb_devices_windows()
+        return self._list_usb_devices_linux()
+
+    def _list_usb_devices_windows(self) -> list[dict]:
+        script = (
+            "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.InstanceId -like 'USB*' } | "
+            "ForEach-Object { $_.FriendlyName + '|' + $_.InstanceId }"
+        )
+        code, output = self._capture(
+            [self._ps_path(), "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-Command", script],
+            timeout=25.0,
+        )
+        devices: list[dict] = []
+        if code < 0:
+            return devices
+        for line in output.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            name, _, instance = line.partition("|")
+            vid_match = re.search(r"VID_([0-9A-Fa-f]{4})", instance)
+            pid_match = re.search(r"PID_([0-9A-Fa-f]{4})", instance)
+            if not vid_match:
+                continue
+            devices.append({
+                "name": name.strip() or instance.strip(),
+                "vid": vid_match.group(1).lower(),
+                "pid": pid_match.group(1).lower() if pid_match else "",
+                "raw": instance.strip(),
+            })
+        return devices
+
+    def _list_usb_devices_linux(self) -> list[dict]:
+        code, output = self._capture(["lsusb"], timeout=15.0)
+        devices: list[dict] = []
+        if code < 0:
+            return devices
+        for line in output.splitlines():
+            match = re.search(r"ID\s+([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})\s*(.*)", line)
+            if not match:
+                continue
+            devices.append({
+                "name": (match.group(3) or "").strip() or line.strip(),
+                "vid": match.group(1).lower(),
+                "pid": match.group(2).lower(),
+                "raw": line.strip(),
+            })
+        return devices
+
+    def install_revive_driver(self, mode_key: str) -> None:
+        self._run_task(lambda: self._install_revive_driver_worker(mode_key))
+
+    def _install_revive_driver_worker(self, mode_key: str) -> None:
+        info = REVIVE_MODES[mode_key]
+        self._log_ts(f"=== Установка драйвера: {t(info['title_key'])} ===", "section")
+        if os.name != "nt":
+            self.log(t("revive_windows_only"), "warn")
+            self.after(0, lambda: webbrowser.open(info["driver_url"]))
+            return
+        if hasattr(self, "revive_status"):
+            self.after(0, lambda: self.revive_status.configure(
+                text=t("revive_driver_installing"), text_color=COLOR_MUTED))
+        infs = self._find_inf_files(
+            os.path.join(TOOLS_DIR, "drivers", info["driver_dir"]))
+        if not infs:
+            self.log(
+                f"Локальный драйвер не найден. Пробую скачать: {info['driver_url']}", "info")
+            folder = self._download_driver(info)
+            if folder:
+                infs = self._find_inf_files(folder)
+        if not infs:
+            self.log(t("revive_driver_not_found"), "warn")
+            self.after(0, lambda: webbrowser.open(info["driver_url"]))
+            self.after(0, lambda: messagebox.showinfo(
+                t("revive_install_driver"),
+                t("revive_driver_manual", name=info["driver_name"], url=info["driver_url"]),
+                parent=self))
+            return
+        success = True
+        for inf in infs:
+            code = self._stream_process(["pnputil", "/add-driver", inf, "/install"])
+            if code != 0:
+                success = False
+        if success:
+            self.log(t("revive_driver_done"), "ok")
+            self.after(0, lambda: messagebox.showinfo(
+                t("revive_install_driver"), t("revive_driver_done"), parent=self))
+        else:
+            self.log(t("revive_driver_failed"), "error")
+            self.after(0, lambda: messagebox.showwarning(
+                t("revive_install_driver"), t("revive_driver_failed_admin"), parent=self))
+
+    @staticmethod
+    def _find_inf_files(folder: str) -> list[str]:
+        result: list[str] = []
+        if not folder or not os.path.isdir(folder):
+            return result
+        for root, _dirs, files in os.walk(folder):
+            for name in files:
+                if name.lower().endswith(".inf"):
+                    result.append(os.path.join(root, name))
+        return result
+
+    def _download_driver(self, info: dict) -> str | None:
+        url = info.get("driver_url") or ""
+        if not url.lower().endswith((".zip", ".exe")):
+            return None
+        target_dir = os.path.join(DRIVERS_DIR, info["driver_dir"])
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+            filename = os.path.basename(urllib.parse.urlparse(url).path) or "driver.zip"
+            target = os.path.join(target_dir, filename)
+            request = urllib.request.Request(
+                url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+            with urllib.request.urlopen(request, timeout=60) as response, \
+                    open(target, "wb") as handle:
+                while True:
+                    chunk = response.read(65536)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+            if target.lower().endswith(".zip"):
+                with zipfile.ZipFile(target) as archive:
+                    archive.extractall(target_dir)
+            return target_dir
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Не удалось скачать драйвер: {exc}", "warn")
+            return None
+
+    def open_revive_utility(self, mode_key: str) -> None:
+        self._run_task(lambda: self._open_revive_utility_worker(mode_key))
+
+    def _open_revive_utility_worker(self, mode_key: str) -> None:
+        info = REVIVE_MODES[mode_key]
+        self._log_ts(f"=== Запуск утилиты: {info['utility']} ===", "section")
+        exe = self._find_utility_exe(info["utility_exes"])
+        if not exe:
+            self.log(t("revive_utility_not_found", name=info["utility"]), "warn")
+            self.after(0, lambda: webbrowser.open(info["utility_url"]))
+            self.after(0, lambda: messagebox.showinfo(
+                t("revive_open_utility"),
+                t("revive_utility_manual", name=info["utility"], url=info["utility_url"]),
+                parent=self))
+            return
+        try:
+            if os.name == "nt":
+                os.startfile(exe)  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(
+                    [exe], cwd=os.path.dirname(exe),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.log(t("revive_utility_opened", name=info["utility"]), "ok")
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Не удалось запустить утилиту: {exc}", "error")
+            self.after(0, lambda: webbrowser.open(info["utility_url"]))
+
+    @staticmethod
+    def _find_utility_exe(names: list[str]) -> str | None:
+        lowered = {name.lower() for name in names}
+        if not os.path.isdir(TOOLS_DIR):
+            return None
+        for root, _dirs, files in os.walk(TOOLS_DIR):
+            for name in files:
+                if name.lower() in lowered:
+                    return os.path.join(root, name)
+        return None
 
     # ------------------------------ Управление ------------------------------
     def _build_manage_page(self) -> ctk.CTkScrollableFrame:
