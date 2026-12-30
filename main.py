@@ -765,7 +765,7 @@ class FirmwareDownloader:
 
     def __init__(self, app, firmware: dict, on_progress=None, on_status=None,
                  on_done=None, on_fallback=None, on_error=None,
-                 on_cancel=None) -> None:
+                 on_cancel=None, direct_url: str | None = None) -> None:
         self.app = app
         self.firmware = firmware or {}
         self.on_progress = on_progress
@@ -782,6 +782,7 @@ class FirmwareDownloader:
         self.speed = 0.0
         self.path = ""
         self.fallback_reason = ""
+        self.direct_url = direct_url
 
     # ------------------------------------------------------------------
     # Управление потоком
@@ -1533,34 +1534,49 @@ class FirmwareDownloader:
         except OSError:
             pass
 
-    def _run(self) -> None:
-        url = self.firmware.get("download_url") or self.firmware.get("page_url") or ""
-        if not url:
-            self._emit(self.on_error, "в каталоге нет ссылки на прошивку")
-            return
-
-        if self.cancel_event.is_set():
-            self._emit(self.on_cancel)
-            return
-
-        self._emit(self.on_status, "resolving")
+    @staticmethod
+    def _write_meta(meta_path: str, url: str, firmware: dict) -> None:
+        """Сохраняет ссылку и метаданные для докачки (.meta.json)."""
         try:
-            direct = self.resolve_url(url)
+            with open(meta_path, "w", encoding="utf-8") as handle:
+                json.dump({"url": url, "firmware": firmware}, handle,
+                          ensure_ascii=False)
         except Exception:  # noqa: BLE001
-            direct = None
+            pass
 
-        if self.cancel_event.is_set():
-            self._emit(self.on_cancel)
-            return
+    def _run(self) -> None:
+        if self.direct_url:
+            # Докачка: ссылка уже известна, резолвер не нужен.
+            direct = self.direct_url
+            self._emit(self.on_status, "resolved", direct)
+        else:
+            url = (self.firmware.get("download_url")
+                   or self.firmware.get("page_url") or "")
+            if not url:
+                self._emit(self.on_error, "в каталоге нет ссылки на прошивку")
+                return
 
-        if not direct:
-            reason = self.fallback_reason or (
-                "ни один источник не отдал прямую ссылку на файл"
-            )
-            self._emit(self.on_fallback, url, reason)
-            return
+            if self.cancel_event.is_set():
+                self._emit(self.on_cancel)
+                return
 
-        self._emit(self.on_status, "resolved", direct)
+            self._emit(self.on_status, "resolving")
+            try:
+                direct = self.resolve_url(url)
+            except Exception:  # noqa: BLE001
+                direct = None
+
+            if self.cancel_event.is_set():
+                self._emit(self.on_cancel)
+                return
+
+            if not direct:
+                reason = self.fallback_reason or (
+                    "ни один источник не отдал прямую ссылку на файл"
+                )
+                self._emit(self.on_fallback, url, reason)
+                return
+
         self._emit(self.on_status, "downloading")
         try:
             self._download(direct)
@@ -1581,6 +1597,9 @@ class FirmwareDownloader:
         filename = self._filename(url, self.firmware)
         target = self._unique_path(FIRMWARE_DOWNLOAD_DIR, filename)
         temp = target + ".part"
+        meta = temp + ".meta.json"
+        # Сохраняем ссылку и метаданные: по ним возможна докачка после обрыва.
+        self._write_meta(meta, url, self.firmware)
 
         self.downloaded = 0
         self.total = 0
@@ -1589,20 +1608,17 @@ class FirmwareDownloader:
         try:
             self._download_with_urllib(url, temp, target)
         except DownloadCancelled:
-            self._remove_quietly(temp)
+            # .part и .meta сохраняются — загрузку можно возобновить.
             raise
         except Exception as urllib_error:  # noqa: BLE001
-            self._remove_quietly(temp)
             if not self._curl_path():
                 raise
             # Cloudflare на SourceForge отдаёт 403 urllib, но пропускает curl.
             try:
                 self._download_with_curl(url, temp, target)
             except DownloadCancelled:
-                self._remove_quietly(temp)
                 raise
             except Exception as curl_error:  # noqa: BLE001
-                self._remove_quietly(temp)
                 raise RuntimeError(
                     f"{urllib_error}; через curl: {curl_error}"
                 ) from curl_error
@@ -1610,45 +1626,65 @@ class FirmwareDownloader:
         if self.total <= 0:
             self.total = self.downloaded
         self.path = target
+        self._remove_quietly(meta)
         self._emit(self.on_progress, self.downloaded, self.total, self.speed)
         self._emit(self.on_done, target)
 
     def _download_with_urllib(self, url: str, temp: str, target: str) -> None:
         last_time = time.time()
         last_bytes = 0
-        request = self._request(url, "*/*")
-        with urllib.request.urlopen(request, timeout=30) as response, \
-                open(temp, "wb") as output:
+        # Докачка: если есть .part, просим у сервера только остаток (HTTP Range).
+        resume_from = os.path.getsize(temp) if os.path.isfile(temp) else 0
+        headers = {
+            "User-Agent": f"{APP_NAME}/{APP_VERSION}",
+            "Accept": "*/*",
+        }
+        if resume_from > 0:
+            headers["Range"] = f"bytes={resume_from}-"
+        request = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(request, timeout=30) as response:
             content_type = (response.headers.get("Content-Type") or "").lower()
             if "text/html" in content_type:
                 raise RuntimeError(
                     "сервер вернул HTML-страницу вместо архива "
                     "(ссылка устарела или требует входа на сайт)"
                 )
-            self.total = int(response.headers.get("Content-Length") or 0)
-            self._emit(self.on_progress, 0, self.total, 0.0)
+            status = getattr(response, "status", 200)
+            content_length = int(response.headers.get("Content-Length") or 0)
+            if resume_from > 0 and status == 206:
+                # Сервер поддерживает Range — дописываем в конец файла.
+                mode = "ab"
+                self.downloaded = resume_from
+                self.total = resume_from + content_length if content_length else 0
+            else:
+                resume_from = 0
+                mode = "wb"
+                self.downloaded = 0
+                self.total = content_length
+            self._emit(self.on_progress, self.downloaded, self.total, 0.0)
 
-            while True:
-                if self.cancel_event.is_set():
-                    raise DownloadCancelled()
-                chunk = response.read(self.CHUNK_SIZE)
-                if not chunk:
-                    break
-                output.write(chunk)
-                self.downloaded += len(chunk)
-                now = time.time()
-                if now - last_time >= 0.2:
-                    instant = (self.downloaded - last_bytes) / max(
-                        now - last_time, 1e-6
-                    )
-                    self.speed = (
-                        instant if self.speed <= 0
-                        else self.speed * 0.6 + instant * 0.4
-                    )
-                    last_time = now
-                    last_bytes = self.downloaded
-                    self._emit(self.on_progress, self.downloaded,
-                               self.total, self.speed)
+            with open(temp, mode) as output:
+                while True:
+                    if self.cancel_event.is_set():
+                        raise DownloadCancelled()
+                    chunk = response.read(self.CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    output.write(chunk)
+                    self.downloaded += len(chunk)
+                    now = time.time()
+                    if now - last_time >= 0.2:
+                        instant = (self.downloaded - last_bytes) / max(
+                            now - last_time, 1e-6
+                        )
+                        self.speed = (
+                            instant if self.speed <= 0
+                            else self.speed * 0.6 + instant * 0.4
+                        )
+                        last_time = now
+                        last_bytes = self.downloaded
+                        self._emit(self.on_progress, self.downloaded,
+                                   self.total, self.speed)
 
         if self.cancel_event.is_set():
             raise DownloadCancelled()
@@ -1952,6 +1988,8 @@ class KitagawaUtilitsApp(ctk.CTk):
         self._checksum_path: str | None = None
         self._rec_path: str | None = None
         self._boot_path: str | None = None
+        self._last_firmware: dict | None = None
+        self._resume_downloader = None
         self._log_collapsed = False
 
         # Данные для вкладки очистки.
@@ -3003,12 +3041,74 @@ class KitagawaUtilitsApp(ctk.CTk):
             "ниже 30% установка не начнётся, чтобы телефон не выключился посередине.",
         )
 
+        # --- Проверка совместимости и докачка загрузок ---
+        check_card = ctk.CTkFrame(
+            page, fg_color=COLOR_CARD, corner_radius=14,
+            border_width=1, border_color=COLOR_BORDER,
+        )
+        check_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        check_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            check_card, text=t("compat_title"),
+            font=ui_font(size=15, weight="bold"), text_color=COLOR_TEXT,
+        ).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 4))
+
+        self.compat_warning = ctk.CTkLabel(
+            check_card, text=t("compat_idle"),
+            font=ui_font(size=12), text_color=COLOR_MUTED,
+            wraplength=820, justify="left", anchor="w",
+        )
+        self.compat_warning.grid(row=1, column=0, sticky="w", padx=18, pady=(0, 8))
+
+        check_btn = ctk.CTkButton(
+            check_card, text=f"🔍 {t('compat_check_btn')}", width=280, height=38,
+            corner_radius=10, fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+            font=ui_font(size=12, weight="bold"),
+            command=self.check_selected_compatibility,
+        )
+        check_btn.grid(row=2, column=0, sticky="w", padx=18, pady=(0, 12))
+        self._action_widgets.append(check_btn)
+
+        ctk.CTkFrame(check_card, height=1, fg_color=COLOR_BORDER).grid(
+            row=3, column=0, sticky="ew", padx=18, pady=(0, 10))
+
+        ctk.CTkLabel(
+            check_card, text=t("resume_title"),
+            font=ui_font(size=14, weight="bold"), text_color=COLOR_TEXT,
+        ).grid(row=4, column=0, sticky="w", padx=18, pady=(0, 4))
+
+        self.resume_status = ctk.CTkLabel(
+            check_card, text=t("resume_none"),
+            font=ui_font(size=11), text_color=COLOR_MUTED,
+            wraplength=820, justify="left", anchor="w",
+        )
+        self.resume_status.grid(row=5, column=0, sticky="w", padx=18, pady=(0, 6))
+
+        self.resume_progress = ctk.CTkProgressBar(
+            check_card, height=8, corner_radius=4,
+            progress_color=COLOR_ACCENT, fg_color="#2A2D35",
+        )
+        self.resume_progress.grid(row=6, column=0, sticky="ew", padx=18, pady=(0, 8))
+        self.resume_progress.set(0)
+        self.resume_progress.grid_remove()
+
+        self.resume_button = ctk.CTkButton(
+            check_card, text=f"↻ {t('resume_button')}", width=260, height=40,
+            corner_radius=10, fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=13, weight="bold"), command=self.resume_download,
+        )
+        self.resume_button.grid(row=7, column=0, sticky="w", padx=18, pady=(0, 16))
+        self._action_widgets.append(self.resume_button)
+
+        self._refresh_resume_card()
+
         # --- Прошивка через кабель (Sideload) ---
         self.sideload_card = ctk.CTkFrame(
             page, fg_color=COLOR_CARD, corner_radius=14,
             border_width=1, border_color=COLOR_BORDER,
         )
-        self.sideload_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        self.sideload_card.grid(row=3, column=0, sticky="ew", pady=(0, 10))
         self.sideload_card.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
@@ -3093,7 +3193,7 @@ class KitagawaUtilitsApp(ctk.CTk):
             page, fg_color=COLOR_CARD, corner_radius=14,
             border_width=1, border_color=COLOR_BORDER,
         )
-        self.fastboot_card.grid(row=3, column=0, sticky="ew", pady=(0, 10))
+        self.fastboot_card.grid(row=4, column=0, sticky="ew", pady=(0, 10))
         self.fastboot_card.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
@@ -7120,6 +7220,8 @@ class KitagawaUtilitsApp(ctk.CTk):
             messagebox.showwarning(APP_NAME, t("dl_file_missing"), parent=self)
             return
 
+        self._last_firmware = firmware
+
         if os.path.splitext(path)[1].lower() == ".img":
             self._img_path = path
             self._set_entry_text(self.img_entry, path)
@@ -7128,6 +7230,13 @@ class KitagawaUtilitsApp(ctk.CTk):
             self._zip_path = path
             self._set_entry_text(self.zip_entry, path)
             self.log(f"Архив подставлен для установки: {path}", "ok")
+
+        ok, message = self.check_firmware_compatibility(path, firmware)
+        self._show_compat_warning(message, ok)
+        if not ok:
+            self.log(message, "error")
+            messagebox.showerror(t("compat_title"), message, parent=self)
+            return
 
         self._goto_flash(firmware)
 
@@ -7162,6 +7271,166 @@ class KitagawaUtilitsApp(ctk.CTk):
             self.log(f"Выбран архив: {path}", "muted")
 
     # ------------------------------------------------------------------
+    # Совместимость прошивки и докачка загрузок
+    # ------------------------------------------------------------------
+    def _device_codename(self) -> str | None:
+        for prop in ("ro.product.device", "ro.product.name"):
+            code, out = self._capture([ADB, "shell", "getprop", prop], timeout=8.0)
+            value = (out or "").strip()
+            if code == 0 and value:
+                return value
+        return None
+
+    def check_firmware_compatibility(self, file_path: str | None = None,
+                                     firmware: dict | None = None) -> tuple[bool, str]:
+        """Сверяет codename из метаданных прошивки с подключённым устройством.
+
+        Возвращает (можно_продолжать, текст_сообщения). Проверка консервативна:
+        блокирует установку только при явном несовпадении известных codename.
+        """
+        device = self._device_codename()
+        meta_code = None
+        if isinstance(firmware, dict):
+            for key in ("codename", "device", "code"):
+                value = firmware.get(key)
+                if value:
+                    meta_code = str(value).strip().lower()
+                    break
+        if not device:
+            return True, t("compat_no_device")
+        if not meta_code:
+            return True, t("compat_unknown", device=device)
+        if meta_code == device.lower():
+            return True, t("compat_ok", device=device)
+        return False, t("compat_mismatch", firmware=meta_code, device=device)
+
+    def _show_compat_warning(self, text: str, ok: bool) -> None:
+        if hasattr(self, "compat_warning"):
+            try:
+                self.compat_warning.configure(
+                    text=text, text_color=COLOR_OK if ok else COLOR_ERR)
+            except Exception:  # noqa: BLE001
+                pass
+        if not ok:
+            for button_name in ("sideload_button", "flash_button"):
+                button = getattr(self, button_name, None)
+                if button is not None:
+                    try:
+                        button.configure(state="disabled")
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    def check_selected_compatibility(self) -> None:
+        path = self._zip_path or self._img_path
+        ok, message = self.check_firmware_compatibility(path, self._last_firmware)
+        self._show_compat_warning(message, ok)
+        self.log(message, "ok" if ok else "error")
+        if not ok:
+            messagebox.showerror(t("compat_title"), message, parent=self)
+
+    def _list_resumable_downloads(self) -> list[dict]:
+        result: list[dict] = []
+        if not os.path.isdir(FIRMWARE_DOWNLOAD_DIR):
+            return result
+        for name in os.listdir(FIRMWARE_DOWNLOAD_DIR):
+            if not name.endswith(".part"):
+                continue
+            part = os.path.join(FIRMWARE_DOWNLOAD_DIR, name)
+            info: dict = {"part": part, "meta": None, "size": 0, "mtime": 0.0}
+            try:
+                info["size"] = os.path.getsize(part)
+                info["mtime"] = os.path.getmtime(part)
+            except OSError:
+                continue
+            meta_path = part + ".meta.json"
+            if os.path.isfile(meta_path):
+                try:
+                    with open(meta_path, "r", encoding="utf-8") as handle:
+                        info["meta"] = json.load(handle)
+                except Exception:  # noqa: BLE001
+                    info["meta"] = None
+            result.append(info)
+        result.sort(key=lambda item: item.get("mtime", 0), reverse=True)
+        return result
+
+    def _refresh_resume_card(self) -> None:
+        if not hasattr(self, "resume_status"):
+            return
+        parts = self._list_resumable_downloads()
+        if not parts:
+            self.resume_status.configure(text=t("resume_none"), text_color=COLOR_MUTED)
+            self.resume_button.configure(state="disabled")
+            return
+        info = parts[0]
+        base = os.path.basename(info["part"])
+        name = base[:-5] if base.lower().endswith(".part") else base
+        self.resume_status.configure(
+            text=t("resume_found", name=name, size=format_size(info["size"])),
+            text_color=COLOR_WARN,
+        )
+        self.resume_button.configure(state="normal")
+
+    def resume_download(self) -> None:
+        downloader = getattr(self, "_resume_downloader", None)
+        if downloader is not None and downloader.is_running():
+            return
+        parts = self._list_resumable_downloads()
+        if not parts:
+            messagebox.showinfo(t("resume_title"), t("resume_none"), parent=self)
+            return
+        info = parts[0]
+        meta = info.get("meta") or {}
+        url = meta.get("url")
+        firmware = meta.get("firmware") or {"download_url": url}
+        if not url:
+            self.log("Нет данных для докачки — удаляю недокачанный файл.", "warn")
+            FirmwareDownloader._remove_quietly(info["part"])
+            FirmwareDownloader._remove_quietly(info["part"] + ".meta.json")
+            self._refresh_resume_card()
+            return
+        self._log_ts(f"=== Докачка загрузки: {os.path.basename(info['part'])} ===", "section")
+        self.resume_button.configure(state="disabled", text=t("resume_in_progress"))
+        self.resume_progress.grid()
+        self.resume_progress.set(0)
+
+        def on_progress(downloaded: int, total: int, speed: float) -> None:
+            try:
+                if total > 0:
+                    self.resume_progress.set(min(downloaded / total, 1.0))
+                    percent = int(downloaded * 100 / max(total, 1))
+                    text = (f"{percent}%  •  {format_size(downloaded)} / "
+                            f"{format_size(total)}  •  {format_size(speed)}/с")
+                else:
+                    text = f"{format_size(downloaded)}  •  {format_size(speed)}/с"
+                self.resume_status.configure(text=text, text_color=COLOR_MUTED)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def on_done(path: str) -> None:
+            self.resume_button.configure(state="normal", text=f"↻ {t('resume_button')}")
+            self.resume_status.configure(
+                text=t("resume_done", name=os.path.basename(path)), text_color=COLOR_OK)
+            self.log(f"Докачка завершена: {path}", "ok")
+            self.resume_progress.grid_remove()
+            self._refresh_resume_card()
+
+        def on_error(message: str) -> None:
+            self.resume_button.configure(state="normal", text=f"↻ {t('resume_button')}")
+            self.resume_status.configure(
+                text=t("dl_error", error=message), text_color=COLOR_ERR)
+
+        def on_cancel() -> None:
+            self.resume_button.configure(state="normal", text=f"↻ {t('resume_button')}")
+
+        downloader = FirmwareDownloader(
+            self, firmware, on_progress=on_progress,
+            on_done=on_done, on_error=on_error, on_cancel=on_cancel,
+            direct_url=url,
+        )
+        self._resume_downloader = downloader
+        downloader.start()
+
+    # ------------------------------------------------------------------
     # Прошивка через Fastboot
     # ------------------------------------------------------------------
     def start_flash(self) -> None:
@@ -7174,6 +7443,13 @@ class KitagawaUtilitsApp(ctk.CTk):
             return
 
         if not self._ensure_battery("прошивки"):
+            return
+
+        ok, message = self.check_firmware_compatibility(image, self._last_firmware)
+        self._show_compat_warning(message, ok)
+        if not ok:
+            self.log(message, "error")
+            messagebox.showerror(t("compat_title"), message, parent=self)
             return
 
         confirmed = messagebox.askyesno(
@@ -7212,6 +7488,13 @@ class KitagawaUtilitsApp(ctk.CTk):
             return
 
         if not self._ensure_battery("установки прошивки"):
+            return
+
+        ok, message = self.check_firmware_compatibility(archive, self._last_firmware)
+        self._show_compat_warning(message, ok)
+        if not ok:
+            self.log(message, "error")
+            messagebox.showerror(t("compat_title"), message, parent=self)
             return
 
         confirmed = messagebox.askyesno(
