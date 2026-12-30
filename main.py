@@ -5011,12 +5011,261 @@ class KitagawaUtilitsApp(ctk.CTk):
         )
         self.hw_status.grid(row=1, column=0, sticky="w", padx=18, pady=(0, 16))
 
+        self._build_bootloader_card(page, 3)
+
         self.hw_results = ctk.CTkFrame(page, fg_color="transparent")
-        self.hw_results.grid(row=3, column=0, sticky="ew")
+        self.hw_results.grid(row=4, column=0, sticky="ew")
         self.hw_results.grid_columnconfigure(0, weight=1)
         self.hw_results.grid_columnconfigure(1, weight=1)
 
         return page
+
+    def _build_bootloader_card(self, page, row: int) -> None:
+        card = ctk.CTkFrame(
+            page, fg_color=COLOR_CARD, corner_radius=14,
+            border_width=1, border_color=COLOR_BORDER,
+        )
+        card.grid(row=row, column=0, sticky="ew", pady=(0, 10))
+        card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            card,
+            text=t("bl_card_title"),
+            font=ui_font(size=15, weight="bold"),
+            text_color=COLOR_TEXT,
+        ).grid(row=0, column=0, sticky="w", padx=18, pady=(16, 4))
+
+        ctk.CTkLabel(
+            card,
+            text=t("bl_card_desc"),
+            font=ui_font(size=11),
+            text_color=COLOR_MUTED,
+            wraplength=820,
+            justify="left",
+            anchor="w",
+        ).grid(row=1, column=0, sticky="w", padx=18, pady=(0, 6))
+
+        self.bl_status_label = ctk.CTkLabel(
+            card,
+            text=t("bl_status_unknown"),
+            font=ui_font(size=12, weight="bold"),
+            text_color=COLOR_MUTED,
+            anchor="w",
+        )
+        self.bl_status_label.grid(row=2, column=0, sticky="w", padx=18, pady=(0, 10))
+
+        buttons = ctk.CTkFrame(card, fg_color="transparent")
+        buttons.grid(row=3, column=0, sticky="w", padx=18, pady=(0, 10))
+
+        check_button = ctk.CTkButton(
+            buttons, text=tr("Проверить загрузчик"), width=200, height=40,
+            corner_radius=10, fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+            font=ui_font(size=12, weight="bold"),
+            command=self.check_bootloader_state,
+        )
+        check_button.pack(side="left", padx=(0, 10))
+        self._action_widgets.append(check_button)
+
+        unlock_button = ctk.CTkButton(
+            buttons, text=f"🔓 {t('bl_unlock')}", width=200, height=40, corner_radius=10,
+            fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=12, weight="bold"), command=self.unlock_bootloader,
+        )
+        unlock_button.pack(side="left", padx=(0, 10))
+        self._action_widgets.append(unlock_button)
+
+        lock_button = ctk.CTkButton(
+            buttons, text=f"🔒 {t('bl_lock')}", width=200, height=40, corner_radius=10,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+            font=ui_font(size=12, weight="bold"), command=self.lock_bootloader,
+        )
+        lock_button.pack(side="left", padx=(0, 10))
+        self._action_widgets.append(lock_button)
+
+        mi_button = ctk.CTkButton(
+            buttons, text=f"🟠 {t('bl_mi_unlock')}", width=200, height=40, corner_radius=10,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+            font=ui_font(size=12, weight="bold"), command=self.open_mi_unlock,
+        )
+        mi_button.pack(side="left")
+        self._action_widgets.append(mi_button)
+
+        ctk.CTkLabel(
+            card,
+            text=t("bl_warning_short"),
+            font=ui_font(size=11),
+            text_color=COLOR_WARN,
+            wraplength=820,
+            justify="left",
+            anchor="w",
+        ).grid(row=4, column=0, sticky="w", padx=18, pady=(0, 16))
+
+    def _set_bl_status(self, text: str, color: str) -> None:
+        if hasattr(self, "bl_status_label"):
+            self.bl_status_label.configure(text=text, text_color=color)
+
+    def check_bootloader_state(self) -> None:
+        self._run_task(self._check_bootloader_state_worker)
+
+    def _check_bootloader_state_worker(self) -> None:
+        self._log_ts("=== Проверка состояния загрузчика ===", "section")
+        code, out = self._capture([FASTBOOT, "devices"], timeout=8.0)
+        if code < 0 or not self._parse_fastboot_devices(out):
+            self.log("Телефон не в режиме загрузчика.", "warn")
+            self.after(0, lambda: self._set_bl_status(
+                t("bl_status_not_fastboot"), COLOR_WARN))
+            return
+        _code, out = self._capture([FASTBOOT, "getvar", "unlocked"], timeout=10.0)
+        state = self._parse_unlocked(out)
+        if state is True:
+            self.after(0, lambda: self._set_bl_status(t("bl_status_unlocked"), COLOR_OK))
+        elif state is False:
+            self.after(0, lambda: self._set_bl_status(t("bl_status_locked"), COLOR_MUTED))
+        else:
+            self.after(0, lambda: self._set_bl_status(t("bl_status_unknown"), COLOR_MUTED))
+
+    def _ask_unlock_confirm(self) -> bool:
+        """Модальное окно с чекбоксом «Я понимаю» перед разблокировкой."""
+        dialog = ctk.CTkToplevel(self)
+        dialog.title(t("bl_warning_title"))
+        dialog.geometry("620x430")
+        dialog.configure(fg_color=COLOR_BG)
+        dialog.transient(self)
+        dialog.grid_columnconfigure(0, weight=1)
+        try:
+            dialog.grab_set()
+        except Exception:  # noqa: BLE001
+            pass
+
+        ctk.CTkLabel(
+            dialog,
+            text="⚠️  " + t("bl_warning_head"),
+            font=ui_font(size=18, weight="bold"),
+            text_color=COLOR_ERR,
+            wraplength=560,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w", padx=24, pady=(24, 8))
+
+        ctk.CTkLabel(
+            dialog,
+            text=t("bl_warning_text"),
+            font=ui_font(size=12),
+            text_color=COLOR_TEXT,
+            wraplength=560,
+            justify="left",
+        ).grid(row=1, column=0, sticky="w", padx=24, pady=(0, 14))
+
+        result = {"ok": False}
+        var = tk.BooleanVar(value=False)
+
+        ok_button = ctk.CTkButton(
+            dialog, text=t("bl_confirm"), width=200, height=42, corner_radius=10,
+            fg_color=COLOR_ACCENT, hover_color=COLOR_ACCENT_HOVER,
+            font=ui_font(size=13, weight="bold"), state="disabled",
+        )
+        cancel_button = ctk.CTkButton(
+            dialog, text=t("bl_cancel"), width=160, height=42, corner_radius=10,
+            fg_color=COLOR_CARD_HOVER, hover_color="#2A2D35",
+            font=ui_font(size=13), command=dialog.destroy,
+        )
+
+        def on_toggle() -> None:
+            ok_button.configure(state="normal" if var.get() else "disabled")
+
+        def on_ok() -> None:
+            result["ok"] = True
+            dialog.destroy()
+
+        ok_button.configure(command=on_ok)
+
+        ctk.CTkCheckBox(
+            dialog, text=t("bl_understand"), variable=var,
+            font=ui_font(size=12), command=on_toggle,
+            checkbox_width=22, checkbox_height=22,
+        ).grid(row=2, column=0, sticky="w", padx=24, pady=(0, 16))
+
+        button_row = ctk.CTkFrame(dialog, fg_color="transparent")
+        button_row.grid(row=3, column=0, sticky="e", padx=24, pady=(0, 20))
+        cancel_button.pack(side="right", padx=(10, 0))
+        ok_button.pack(side="right")
+
+        self.wait_window(dialog)
+        return result["ok"]
+
+    def unlock_bootloader(self) -> None:
+        if not self._ask_unlock_confirm():
+            self.log("Разблокировка отменена пользователем.", "muted")
+            return
+        self._run_task(self._unlock_bootloader_worker)
+
+    def _unlock_bootloader_worker(self) -> None:
+        self._log_ts("=== Разблокировка загрузчика ===", "section")
+        if not self._require_battery(50, "разблокировки загрузчика"):
+            return
+        code, out = self._capture([FASTBOOT, "devices"], timeout=8.0)
+        if code < 0 or not self._parse_fastboot_devices(out):
+            self.log(t("bl_need_fastboot"), "warn")
+            self.after(0, lambda: messagebox.showwarning(
+                t("bl_unlock"), t("bl_need_fastboot"), parent=self))
+            return
+        code = self._stream_process([FASTBOOT, "flashing", "unlock"])
+        if code != 0:
+            self.log("Команда «flashing unlock» не сработала, пробую «oem unlock»...", "warn")
+            code = self._stream_process([FASTBOOT, "oem", "unlock"])
+        if code == 0:
+            self.log(t("bl_unlock_sent"), "ok")
+            self.after(0, lambda: messagebox.showinfo(
+                t("bl_unlock"), t("bl_unlock_sent"), parent=self))
+        else:
+            self.log(t("bl_unlock_failed"), "error")
+            self.after(0, lambda: messagebox.showerror(
+                t("bl_unlock"), t("bl_unlock_failed"), parent=self))
+
+    def lock_bootloader(self) -> None:
+        if not messagebox.askyesno(t("bl_lock"), t("bl_lock_confirm"), parent=self):
+            return
+        self._run_task(self._lock_bootloader_worker)
+
+    def _lock_bootloader_worker(self) -> None:
+        self._log_ts("=== Блокировка загрузчика ===", "section")
+        if not self._require_battery(50, "блокировки загрузчика"):
+            return
+        code, out = self._capture([FASTBOOT, "devices"], timeout=8.0)
+        if code < 0 or not self._parse_fastboot_devices(out):
+            self.log(t("bl_need_fastboot"), "warn")
+            self.after(0, lambda: messagebox.showwarning(
+                t("bl_lock"), t("bl_need_fastboot"), parent=self))
+            return
+        code = self._stream_process([FASTBOOT, "flashing", "lock"])
+        if code != 0:
+            code = self._stream_process([FASTBOOT, "oem", "lock"])
+        if code == 0:
+            self.log(t("bl_lock_ok"), "ok")
+        else:
+            self.log(t("bl_lock_failed"), "error")
+
+    def open_mi_unlock(self) -> None:
+        self._log_ts("=== Mi Unlock (Xiaomi) ===", "section")
+        if not messagebox.askyesno(t("bl_mi_unlock"), t("bl_mi_warning"), parent=self):
+            return
+        webbrowser.open("https://en.miui.com/unlock/")
+
+    def _require_battery(self, minimum: int, action: str) -> bool:
+        """Проверяет заряд перед рискованным действием с заданным порогом."""
+        level = self._read_battery_level()
+        if level is None:
+            self.log("Не удалось узнать заряд батареи. Если телефон в режиме загрузчика — "
+                     "это нормально.", "warn")
+            return True
+        if level < minimum:
+            self.log(f"Заряд {level}% — меньше {minimum}%. Действие остановлено.", "warn")
+            self.after(0, lambda: messagebox.showwarning(
+                t("bl_low_battery_title"),
+                t("bl_low_battery", level=level, minimum=minimum),
+                parent=self))
+            return False
+        self.log(f"Заряд телефона: {level}% — достаточно для {action}.", "ok")
+        return True
 
     def _set_hw_status(self, text: str, color: str) -> None:
         self.hw_status.configure(text=text, text_color=color)
